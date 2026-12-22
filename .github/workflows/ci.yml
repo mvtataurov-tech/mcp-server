@@ -35,14 +35,18 @@ jobs:
       - name: Tests
         shell: bash
         run: |
+          set +e
           set -o pipefail
-          if ! make test 2>&1 | tee pytest-output.log; then
-            # Хвост лога — в аннотацию check-run (читается публичным API,
-            # в отличие от job-логов, требующих admin-прав).
-            msg=$(tail -n 60 pytest-output.log | awk 'BEGIN{ORS=""} {gsub(/%/,"%25"); gsub(/\r/,"%0D"); if(NR>1) printf "%0A"; printf "%s", $0}')
-            echo "::error title=Tests step failed::$msg"
-            exit 1
-          fi
+          make test 2>&1 | tee pytest-output.log
+          code=$?
+          # Хвост лога — в публичный step summary (job-логи требуют admin-прав).
+          {
+            echo "## Tests output (exit=$code, tail)"
+            echo '```'
+            tail -n 120 pytest-output.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
 
       # Логи тестов доступны без admin-прав к job-логам: артефакт при падении.
       - name: Upload test logs (on failure)
