@@ -147,6 +147,32 @@ def _identity_from_subject(subject_token: str) -> str | None:
     return None
 
 
+def _jwt_claims(subject_token: str) -> dict[str, Any] | None:
+    """Payload JWT без проверки подписи (токен уже верифицирован шлюзом)."""
+    parts = subject_token.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        padded = parts[1] + "=" * (-len(parts[1]) % 4)
+        payload: Any = json.loads(base64.urlsafe_b64decode(padded))
+    except (ValueError, TypeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _client_identity_from_subject(subject_token: str) -> str | None:
+    """FIX(edge-1.3): идентичность только по client_id/azp (без sub).
+
+    Для ``MCP_TOKEN_CACHE_IGNORE_SUB=true``: ключ не зависит от ротации sub.
+    Нет client_id/azp — идентичности нет (cache bypass, а не fallback на sub).
+    """
+    claims = _jwt_claims(subject_token)
+    if claims is None:
+        return None
+    value = claims.get("azp") or claims.get("client_id")
+    return f"client_id:{value}" if value else None
+
+
 def _subject_context(subject_token: str) -> str:
     """FIX(audit5-5): azp/client_id и scope исходного токена для ключа кэша.
 
@@ -175,7 +201,12 @@ def _subject_context(subject_token: str) -> str:
 
 
 def _cache_key(
-    subject_token: str, audience: str, scopes: Sequence[str], *, tenant: str | None = None
+    subject_token: str,
+    audience: str,
+    scopes: Sequence[str],
+    *,
+    tenant: str | None = None,
+    ignore_sub: bool = False,
 ) -> str | None:
     """Ключ = hash(identity(sub/client_id) | audience | sorted scopes | tenant).
 
@@ -186,8 +217,17 @@ def _cache_key(
     (см. ``_identity_from_subject``): хэш по «слепому» токену давал бы
     инвалидацию записи при каждой ротации JWT. Вызывающий при None обходит
     кэш и идёт в IdP прямым exchange.
+
+    FIX(edge-1.3): ``ignore_sub=True`` (MCP_TOKEN_CACHE_IGNORE_SUB) — идентичность
+    только по client_id/azp: ключ устойчив к ротации sub на сессию. Trade-off:
+    обменные токены разделяются между subject'ами одного клиента — допустимо
+    только при уникальном per-user client_id (предупреждение на старте).
     """
-    identity = _identity_from_subject(subject_token)
+    identity = (
+        _client_identity_from_subject(subject_token)
+        if ignore_sub
+        else _identity_from_subject(subject_token)
+    )
     if identity is None:
         return None
     material = "|".join(
@@ -391,6 +431,13 @@ def _exchange_error(response: httpx.Response) -> TokenExchangeError:
 # FIX(B8): запас при чтении из кэша — токен с остатком в миллисекунды не отдаём.
 _READ_MARGIN_SECONDS = 2.0
 
+# FIX(edge-1.3): watchdog ротации sub на client_id — предупреждение о возможном
+# cache thrashing (более _SUB_WATCH_THRESHOLD разных sub за окно, не чаще cooldown).
+_SUB_WATCH_WINDOW = 60.0
+_SUB_WATCH_THRESHOLD = 5
+_SUB_WATCH_MAX_KEYS = 1024
+_SUB_WATCH_WARN_COOLDOWN = 300.0
+
 
 class TokenExchangeClient:
     """Обмен subject-токена на токен конкретного сервиса (RFC 8693).
@@ -415,6 +462,7 @@ class TokenExchangeClient:
         max_cache_ttl: int | None = None,
         metrics: MetricsRegistry | None = None,
         limits: httpx.Limits | None = None,
+        ignore_sub: bool = False,
     ) -> None:
         self._token_url = token_url
         self._client_id = client_id
@@ -432,11 +480,58 @@ class TokenExchangeClient:
         # FIX(P2): single-flight — параллельные промахи кэша по одному ключу
         # делят один запрос к IdP (защита от cache stampede).
         self._inflight: dict[str, asyncio.Task[ServiceToken]] = {}
+        # FIX(edge-1.3): ключ кэша без sub (opt-in) + watchdog ротации sub.
+        self._ignore_sub = ignore_sub
+        if ignore_sub:
+            logger.warning(
+                "MCP_TOKEN_CACHE_IGNORE_SUB=true: ключ кэша обменных токенов не включает "
+                "sub — токены разделяются между subject'ами одного client_id. Допустимо "
+                "только когда client_id уникален per-user; иначе возможна выдача токена, "
+                "выпущенного по subject-токену другого пользователя"
+            )
+        # client_id → (начало окна, множество sub, последний warning)
+        self._sub_watch: dict[str, tuple[float, set[str], float]] = {}
 
     @property
     def cache(self) -> TokenCache | None:
         """Backend кэша токенов — для cleanup-стека create_app() (aclose Redis)."""
         return self._cache
+
+    def _watch_sub_rotation(self, subject_token: str) -> None:
+        """FIX(edge-1.3): частая смена sub одного client_id — признак thrashing.
+
+        Предупреждение (не чаще cooldown на клиента) подсказывает оператору
+        MCP_TOKEN_CACHE_IGNORE_SUB. Память ограничена по числу клиентов;
+        в логе только client_id и счётчик — без токенов и значений sub.
+        """
+        claims = _jwt_claims(subject_token)
+        if claims is None:
+            return
+        sub = claims.get("sub")
+        client = claims.get("azp") or claims.get("client_id")
+        if not sub or not client:
+            return
+        client_key = str(client)
+        now = time.monotonic()
+        entry = self._sub_watch.get(client_key)
+        if entry is None or now - entry[0] >= _SUB_WATCH_WINDOW:
+            if len(self._sub_watch) >= _SUB_WATCH_MAX_KEYS:
+                self._sub_watch.pop(next(iter(self._sub_watch)))
+            entry = (now, set(), 0.0)
+        window_start, subs, last_warn = entry
+        subs.add(str(sub))
+        if len(subs) > _SUB_WATCH_THRESHOLD and now - last_warn >= _SUB_WATCH_WARN_COOLDOWN:
+            logger.warning(
+                "client_id=%s: %d разных sub за %.0f с — возможен cache thrashing "
+                "(каждый обмен идёт в IdP). При ротации sub на сессию рассмотрите "
+                "MCP_TOKEN_CACHE_IGNORE_SUB=true (токены станут общими для subject'ов "
+                "этого клиента — только при уникальном per-user client_id)",
+                client_key,
+                len(subs),
+                _SUB_WATCH_WINDOW,
+            )
+            last_warn = now
+        self._sub_watch[client_key] = (window_start, subs, last_warn)
 
     async def get_service_token(
         self,
@@ -446,7 +541,10 @@ class TokenExchangeClient:
         *,
         tenant: str | None = None,
     ) -> ServiceToken:
-        key = _cache_key(subject_token, audience, tuple(scopes), tenant=tenant)
+        self._watch_sub_rotation(subject_token)
+        key = _cache_key(
+            subject_token, audience, tuple(scopes), tenant=tenant, ignore_sub=self._ignore_sub
+        )
         if key is None:
             # FIX(cache-thrashing): в subject-токене нет sub/client_id — обходим
             # кэш целиком (чтение И запись). Хэш по всему токену менялся бы при

@@ -216,6 +216,34 @@ def test_put_method_forwarded(
     assert downstream.requests[0].method == "PUT"
 
 
+def test_put_retry_replays_file_after_transport_error(
+    settings: Settings,
+    policy: ServicePolicy,
+    provider: GatewayAuthProvider,
+    exchange: StubExchange,
+    downstream: DownstreamMock,
+    make_token: Callable[..., str],
+) -> None:
+    # FIX(bug-2.1): генератор создаётся заново на попытку (seek(0)) —
+    # повтор PUT доставляет файл целиком, а не пустой хвост.
+    payload = b"replay-" * 1000
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        if len(downstream.requests) == 1:
+            raise httpx.ConnectError("connection refused")
+        return httpx.Response(200, json={"ok": True})
+
+    downstream.handler = flaky
+    client = _client(settings, policy, provider, exchange)
+    response = client.post(
+        "/upload", files=_files(payload), data=_data(method="PUT"), headers=_auth(make_token())
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(downstream.requests) == 2
+    assert payload in downstream.requests[1].content
+
+
 # --- 2. Валидация -------------------------------------------------------------
 
 
@@ -767,3 +795,246 @@ def test_create_app_upload_large_file_passes_middleware(
         "/mcp", content=b"x" * (2 * 1024 * 1024), headers={"Content-Type": "application/json"}
     )
     assert big.status_code == 413
+
+
+# --- 10. Edge cases: chunked, неизвестный размер, dev-mode без IP --------------
+
+
+def _raw_multipart(file_payload: bytes, boundary: str = "testboundary") -> bytes:
+    """Сырое multipart-тело для отправки chunked (без Content-Length)."""
+    parts: list[bytes] = []
+    for name, value in (("service", "docs"), ("path", UPLOAD_PATH)):
+        parts.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+            f"{value}\r\n".encode()
+        )
+    file_header = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="a.bin"\r\n'
+        f"Content-Type: application/octet-stream\r\n\r\n"
+    ).encode()
+    parts.append(file_header + file_payload + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    return b"".join(parts)
+
+
+def test_chunked_upload_within_limit_ok(
+    settings: Settings,
+    policy: ServicePolicy,
+    provider: GatewayAuthProvider,
+    exchange: StubExchange,
+    downstream: DownstreamMock,
+    make_token: Callable[..., str],
+) -> None:
+    # Chunked без Content-Length: парсер считает file.size при записи чанков.
+    body = _raw_multipart(b"chunked-payload")
+    client = _client(settings, policy, provider, exchange)
+    response = client.post(
+        "/upload",
+        content=iter([body[:20], body[20:]]),
+        headers={
+            "Content-Type": "multipart/form-data; boundary=testboundary",
+            **_auth(make_token()),
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert b"chunked-payload" in downstream.requests[0].content
+
+
+def test_chunked_upload_over_limit_returns_413(
+    policy: ServicePolicy,
+    provider: GatewayAuthProvider,
+    exchange: StubExchange,
+    downstream: DownstreamMock,
+    make_token: Callable[..., str],
+) -> None:
+    settings = Settings(_env_file=None, dev_mode=True, upload_max_bytes=1024)  # type: ignore[call-arg]
+    body = _raw_multipart(b"x" * 2048)
+    client = _client(settings, policy, provider, exchange)
+    response = client.post(
+        "/upload",
+        content=iter([body[:100], body[100:]]),
+        headers={
+            "Content-Type": "multipart/form-data; boundary=testboundary",
+            **_auth(make_token()),
+        },
+    )
+
+    assert response.status_code == 413
+    assert downstream.requests == []
+    assert exchange.calls == []
+
+
+def test_unknown_file_size_returns_413(
+    settings: Settings,
+    policy: ServicePolicy,
+    provider: GatewayAuthProvider,
+    exchange: StubExchange,
+    downstream: DownstreamMock,
+    make_token: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # FIX(edge-1.1): неизвестный размер — fail closed. Имитируем парсер,
+    # не выставивший size (защита от смены поведения Starlette/парсера).
+    from starlette.datastructures import UploadFile
+
+    monkeypatch.setattr(
+        UploadFile, "size", property(lambda self: None, lambda self, v: None), raising=False
+    )
+    client = _client(settings, policy, provider, exchange)
+    response = client.post(
+        "/upload", files=_files(b"data"), data=_data(), headers=_auth(make_token())
+    )
+
+    assert response.status_code == 413
+    assert downstream.requests == []
+
+
+def test_dev_mode_without_ip_rate_limit_returns_400(
+    settings: Settings,
+    policy: ServicePolicy,
+    exchange: StubExchange,
+    downstream: DownstreamMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # FIX(edge-1.2): dev-mode без IP и с лимитером — отказ, а не пропуск проверки.
+    monkeypatch.setattr("mcp_gateway.server._extract_client_ip", lambda request, s: None)
+    limiter = RateLimiter(limit=5, window_seconds=60.0, namespace="docs:upload")
+    client = _client(settings, policy, None, exchange, rate_limiter_factory=lambda p: limiter)
+    response = client.post("/upload", files=_files(b"data"), data=_data())
+
+    assert response.status_code == 400
+    assert "идентифицировать" in response.json()["detail"]
+    assert downstream.requests == []
+
+
+# --- 11. FIX(sec-4.2): URL-кодированный traversal -------------------------------
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/%2e%2e/secrets",
+        "/api/%252e%252e/secrets",  # двойное кодирование
+        "/%2f%2fevil.example/x",
+        "/api/%2e%2e%2f%2e%2e%2fetc",
+    ],
+)
+def test_encoded_traversal_returns_400(
+    settings: Settings,
+    policy: ServicePolicy,
+    provider: GatewayAuthProvider,
+    exchange: StubExchange,
+    downstream: DownstreamMock,
+    make_token: Callable[..., str],
+    path: str,
+) -> None:
+    client = _client(settings, policy, provider, exchange)
+    response = client.post(
+        "/upload", files=_files(b"data"), data=_data(path=path), headers=_auth(make_token())
+    )
+
+    assert response.status_code == 400
+    assert downstream.requests == []
+
+
+def test_encoded_space_in_path_allowed(
+    settings: Settings,
+    policy: ServicePolicy,
+    provider: GatewayAuthProvider,
+    exchange: StubExchange,
+    downstream: DownstreamMock,
+    make_token: Callable[..., str],
+) -> None:
+    client = _client(settings, policy, provider, exchange)
+    response = client.post(
+        "/upload",
+        files=_files(b"data"),
+        data=_data(path="/api/my%20docs/upload"),
+        headers=_auth(make_token()),
+    )
+
+    assert response.status_code == 200
+
+
+# --- 12. FIX(sec-4.3): multipart-бомбы ------------------------------------------
+
+
+def test_thousands_of_parts_rejected_413(
+    settings: Settings,
+    policy: ServicePolicy,
+    provider: GatewayAuthProvider,
+    exchange: StubExchange,
+    downstream: DownstreamMock,
+    make_token: Callable[..., str],
+) -> None:
+    boundary = "bombboundary"
+    part = (f'--{boundary}\r\nContent-Disposition: form-data; name="junk"\r\n\r\nx\r\n').encode()
+    body = part * 2000 + f"--{boundary}--\r\n".encode()
+    client = _client(settings, policy, provider, exchange)
+    response = client.post(
+        "/upload",
+        content=body,
+        headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            **_auth(make_token()),
+        },
+    )
+
+    assert response.status_code == 413
+    assert downstream.requests == []
+
+
+def test_oversized_form_field_rejected_413(
+    settings: Settings,
+    policy: ServicePolicy,
+    provider: GatewayAuthProvider,
+    exchange: StubExchange,
+    downstream: DownstreamMock,
+    make_token: Callable[..., str],
+) -> None:
+    boundary = "fieldboundary"
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="service"\r\n\r\n'
+        + "x" * (128 * 1024)
+        + f"\r\n--{boundary}--\r\n"
+    ).encode()
+    client = _client(settings, policy, provider, exchange)
+    response = client.post(
+        "/upload",
+        content=body,
+        headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            **_auth(make_token()),
+        },
+    )
+
+    assert response.status_code == 413
+    assert downstream.requests == []
+
+
+def test_overlong_boundary_rejected_400(
+    settings: Settings,
+    policy: ServicePolicy,
+    provider: GatewayAuthProvider,
+    exchange: StubExchange,
+    downstream: DownstreamMock,
+    make_token: Callable[..., str],
+) -> None:
+    boundary = "b" * 200
+    body = f"--{boundary}--\r\n".encode()
+    client = _client(settings, policy, provider, exchange)
+    response = client.post(
+        "/upload",
+        content=body,
+        headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            **_auth(make_token()),
+        },
+    )
+
+    assert response.status_code == 400
+    assert downstream.requests == []

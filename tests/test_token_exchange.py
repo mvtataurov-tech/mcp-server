@@ -1,6 +1,8 @@
 """TokenExchangeClient: RFC 8693 grant, кэш, стратегии клиента и ошибки IdP."""
 
+import base64
 import json
+import logging
 import time
 from collections.abc import Callable, Coroutine
 from typing import Any
@@ -268,3 +270,89 @@ def test_make_client_authenticator_kinds() -> None:
     assert isinstance(post, PostClientAuth)
     with pytest.raises(ValueError, match="CLIENT_AUTH"):
         make_client_authenticator("magic", client_id="c")
+
+
+# --- FIX(edge-1.3): MCP_TOKEN_CACHE_IGNORE_SUB и watchdog ротации sub ----------
+
+
+def _mock_jwt(claims: dict[str, Any]) -> str:
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.{payload}.fake_signature"
+
+
+def test_cache_key_ignore_sub_merges_subjects_of_one_client() -> None:
+    t1 = _mock_jwt({"sub": "u1", "client_id": "c1"})
+    t2 = _mock_jwt({"sub": "u2", "client_id": "c1"})
+    other = _mock_jwt({"sub": "u1", "client_id": "c2"})
+
+    assert _cache_key(t1, "aud", ["s"], ignore_sub=True) == _cache_key(
+        t2, "aud", ["s"], ignore_sub=True
+    )
+    assert _cache_key(t1, "aud", ["s"], ignore_sub=True) != _cache_key(
+        other, "aud", ["s"], ignore_sub=True
+    )
+    # Дефолт: sub в ключе — разные subject'ы не делят токен.
+    assert _cache_key(t1, "aud", ["s"]) != _cache_key(t2, "aud", ["s"])
+
+
+async def test_ignore_sub_shares_cache_across_subjects(
+    idp_handler: tuple[dict[str, Any], Callable[[httpx.Request], httpx.Response]],
+) -> None:
+    state, handler = idp_handler
+    cache = StubCache()
+    client = _client(handler, cache, ignore_sub=True)
+    t1 = _mock_jwt({"sub": "u1", "client_id": "c1"})
+    t2 = _mock_jwt({"sub": "u2", "client_id": "c1"})
+
+    await client.get_service_token(t1, "aud", ["s"])
+    await client.get_service_token(t2, "aud", ["s"])
+
+    assert state["calls"] == 1  # второй subject получил кэшированный токен
+
+
+async def test_default_key_separates_subjects(
+    idp_handler: tuple[dict[str, Any], Callable[[httpx.Request], httpx.Response]],
+) -> None:
+    state, handler = idp_handler
+    client = _client(handler, StubCache())
+    t1 = _mock_jwt({"sub": "u1", "client_id": "c1"})
+    t2 = _mock_jwt({"sub": "u2", "client_id": "c1"})
+
+    await client.get_service_token(t1, "aud", ["s"])
+    await client.get_service_token(t2, "aud", ["s"])
+
+    assert state["calls"] == 2
+
+
+async def test_ignore_sub_without_client_id_bypasses_cache(
+    idp_handler: tuple[dict[str, Any], Callable[[httpx.Request], httpx.Response]],
+) -> None:
+    state, handler = idp_handler
+    cache = StubCache()
+    client = _client(handler, cache, ignore_sub=True)
+    token = _mock_jwt({"sub": "u1"})  # нет client_id/azp
+
+    await client.get_service_token(token, "aud", ["s"])
+    await client.get_service_token(token, "aud", ["s"])
+
+    assert state["calls"] == 2
+    assert cache.sets == 0  # без идентичности кэш обходится, а не падает на sub
+
+
+async def test_sub_rotation_warns_about_thrashing(
+    caplog: pytest.LogCaptureFixture,
+    idp_handler: tuple[dict[str, Any], Callable[[httpx.Request], httpx.Response]],
+) -> None:
+    state, handler = idp_handler
+    client = _client(handler, cache=None)
+
+    with caplog.at_level(logging.WARNING, logger="mcp_gateway.token_exchange"):
+        for i in range(6):
+            token = _mock_jwt({"sub": f"u{i}", "client_id": "c1"})
+            await client.get_service_token(token, "aud", ["s"])
+
+    assert state["calls"] == 6
+    warnings = [r for r in caplog.records if "cache thrashing" in r.getMessage()]
+    assert len(warnings) == 1  # cooldown: одно предупреждение на клиента
+    assert "c1" in warnings[0].getMessage()
+    assert "u5" not in warnings[0].getMessage()  # значения sub не логируются

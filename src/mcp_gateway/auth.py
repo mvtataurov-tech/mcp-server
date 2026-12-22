@@ -34,6 +34,8 @@ FIX(4.1): условные запросы JWKS (ETag / If-None-Match). Дефо�
 """
 
 import asyncio
+import base64
+import json
 import logging
 import re
 import time
@@ -556,17 +558,31 @@ class GatewayAuthProvider(AuthProvider):
 
         False — токен заведомо невалиден (можно отказать сразу). True — выглядит
         правдоподобно, нужна полная проверка.
+
+        FIX(perf-3.1): сверхбыстрый структурный фильтр ДО pyjwt — мусорные
+        токены (DoS с заблокированного IP) отсекаются без парсинга payload:
+        ровно 3 непустые части, header — base64url JSON-объект, kid допустимого
+        формата. До pyjwt.decode доходят только структурно годные токены.
         """
+        parts = token.split(".")
+        if len(parts) != 3 or not all(parts):
+            return False
         try:
-            header = pyjwt.get_unverified_header(token)
+            padded = parts[0] + "=" * (-len(parts[0]) % 4)
+            header: Any = json.loads(base64.urlsafe_b64decode(padded))
+        except (ValueError, TypeError):
+            return False
+        if not isinstance(header, dict):
+            return False
+        kid = header.get("kid")
+        if kid is not None and not _KID_RE.match(str(kid)):
+            return False
+        try:
             claims = pyjwt.decode(
                 token,
                 options={"verify_signature": False, "verify_exp": False, "verify_aud": False},
             )
         except pyjwt.PyJWTError:
-            return False
-        kid = header.get("kid")
-        if kid is not None and not _KID_RE.match(str(kid)):
             return False
         exp = claims.get("exp")
         if not isinstance(exp, (int, float)) or exp < time.time() - self._leeway:
@@ -686,8 +702,18 @@ class GatewayAuthProvider(AuthProvider):
         if self._require_sub and not claims.get("sub"):
             return None
         # FIX(3.2): nbf в будущем (дальше leeway) — токен ещё не активен.
+        # FIX(bug-2.3): некоторые IdP отдают nbf строкой ("1690000000") —
+        # безопасно приводим к float вместо строгой проверки типов;
+        # нечисловой nbf игнорируется (отсутствующий nbf — не ошибка),
+        # bool не считается валидным nbf.
         nbf = claims.get("nbf")
-        if isinstance(nbf, (int, float)) and nbf > time.time() + self._leeway:
+        nbf_val: float | None = None
+        if nbf is not None and not isinstance(nbf, bool):
+            try:
+                nbf_val = float(nbf)
+            except (ValueError, TypeError):
+                nbf_val = None
+        if nbf_val is not None and nbf_val > time.time() + self._leeway:
             return None
         return claims
 

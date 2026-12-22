@@ -228,8 +228,14 @@ def test_s4_disabled_uses_peer() -> None:
     assert gateway_server._extract_client_ip(req, s) == "203.0.113.9"
 
 
-def test_s4_empty_trusted_proxies_legacy_leftmost() -> None:
-    s = _settings(trust_proxy_headers=True)
+def test_s4_empty_trusted_proxies_fails_fast() -> None:
+    # FIX(sec-4.1): режим «доверять любому peer» запрещён — старт останавливается.
+    with pytest.raises(ValueError, match="MCP_TRUSTED_PROXIES"):
+        _settings(trust_proxy_headers=True)
+
+
+def test_s4_trusted_proxies_rightmost_untrusted_is_client() -> None:
+    s = _settings(trust_proxy_headers=True, trusted_proxies=["203.0.113.9", "10.0.0.1"])
     req = _req({"X-Forwarded-For": "1.2.3.4, 10.0.0.1"})
     assert gateway_server._extract_client_ip(req, s) == "1.2.3.4"
 
@@ -369,10 +375,8 @@ def test_metrics_open_without_token(_env: pytest.MonkeyPatch) -> None:
         assert c.get("/metrics").status_code == 200
 
 
-def test_trust_proxy_without_trusted_logs_warning(
-    _env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_trust_proxy_without_trusted_fails_fast(_env: pytest.MonkeyPatch) -> None:
+    # FIX(sec-4.1): вместо предупреждения — отказ на старте (валидатор Settings).
     _env.setenv("MCP_TRUST_PROXY_HEADERS", "true")
-    with caplog.at_level("WARNING"):
+    with pytest.raises(ValueError, match="MCP_TRUSTED_PROXIES"):
         _app()
-    assert any("TRUSTED_PROXIES" in r.message for r in caplog.records)

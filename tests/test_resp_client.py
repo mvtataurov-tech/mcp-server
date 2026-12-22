@@ -17,9 +17,11 @@ import math
 import os
 import time
 from collections.abc import AsyncIterator
+from typing import Any
 
 import pytest
 
+from mcp_gateway.backends import RedisRateLimiter, RedisTokenCache
 from mcp_gateway.resp_client import (
     RedisEndpoint,
     RespClient,
@@ -295,6 +297,16 @@ class FakeRedisServer:
             if deadline is None:
                 return b":-1\r\n"
             return b":%d\r\n" % max(1, math.ceil(deadline - time.monotonic()))
+        if name == "EVAL":
+            # Эмуляция Lua-скрипта лимитера: INCR + EXPIRE при первом инкременте.
+            numkeys = int(args[2])
+            key = args[3].decode()
+            raw = self.store.get(key) if self._live(key) else None
+            current = (int(raw) if raw is not None else 0) + 1
+            self.store[key] = str(current).encode()
+            if current == 1:
+                self.expirations[key] = time.monotonic() + int(args[3 + numkeys])
+            return b":%d\r\n" % current
         return b"-ERR unknown command\r\n"
 
 
@@ -421,6 +433,147 @@ async def test_logs_never_contain_bulk_values(
 
 
 # --- Опциональный integration-тест против реального Redis ------------------------------------------
+
+
+# --- FIX(perf-3.2): персистентность соединения и exception-safety --------------
+# Проверка по промту 3.2: TCP/TLS на каждый запрос НЕ создаётся (одно ленивое
+# персистентное соединение на клиент), операции освобождают lock и сбрасывают
+# соединение при сбоях. Пул не нужен — решение зафиксировано в докстринге
+# resp_client.py; ниже регрессионные тесты на эти инварианты.
+
+
+async def test_single_connection_reused_across_commands(
+    server: FakeRedisServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connects = 0
+    real_open = asyncio.open_connection
+
+    async def counting_open(*args: Any, **kwargs: Any) -> Any:
+        nonlocal connects
+        connects += 1
+        return await real_open(*args, **kwargs)
+
+    monkeypatch.setattr("mcp_gateway.resp_client.asyncio.open_connection", counting_open)
+    client = RespClient.from_url(server.url)
+    try:
+        for i in range(5):
+            assert await client.set(f"k{i}", "v", ex=60) is True
+            assert await client.get(f"k{i}") == b"v"
+        assert await client.ping() is True
+    finally:
+        await client.aclose()
+    assert connects == 1  # 11 команд — одно TCP-соединение
+
+
+async def test_resp_error_keeps_connection_and_lock(
+    server: FakeRedisServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connects = 0
+    real_open = asyncio.open_connection
+
+    async def counting_open(*args: Any, **kwargs: Any) -> Any:
+        nonlocal connects
+        connects += 1
+        return await real_open(*args, **kwargs)
+
+    monkeypatch.setattr("mcp_gateway.resp_client.asyncio.open_connection", counting_open)
+    client = RespClient.from_url(server.url)
+    try:
+        await client.set("text", "abc")
+        with pytest.raises(RespError, match="not an integer"):
+            await client.incr("text")
+        # Ошибка сервера не рвёт соединение и не оставляет lock захваченным.
+        assert not client._lock.locked()
+        assert await client.get("text") == b"abc"
+        assert await client.ping() is True
+    finally:
+        await client.aclose()
+    assert connects == 1
+
+
+async def test_write_to_closed_server_no_retry_lock_released() -> None:
+    async def closing_handler(_reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writer.close()
+
+    srv = await asyncio.start_server(closing_handler, "127.0.0.1", 0)
+    assert srv.sockets
+    port = srv.sockets[0].getsockname()[1]
+    client = RespClient.from_url(f"redis://127.0.0.1:{port}/0", timeout=2)
+    try:
+        with pytest.raises(ConnectionError):
+            await client.set("k", "v")  # запись не повторяется (FIX(N5))
+        assert not client._lock.locked()
+        # Следующая команда не висит на локе и тоже получает ConnectionError.
+        with pytest.raises(ConnectionError):
+            await client.get("k")
+        assert not client._lock.locked()
+    finally:
+        await client.aclose()
+        srv.close()
+        await srv.wait_closed()
+
+
+async def test_cancellation_drops_connection_and_reconnects() -> None:
+    connections = 0
+
+    async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal connections
+        connections += 1
+        if connections == 1:
+            await asyncio.sleep(2.0)  # первая попытка будет отменена
+            writer.close()
+            return
+        await reader.readexactly(len(encode_command("PING")))
+        writer.write(b"+PONG\r\n")
+        await writer.drain()
+
+    srv = await asyncio.start_server(handler, "127.0.0.1", 0)
+    assert srv.sockets
+    port = srv.sockets[0].getsockname()[1]
+    client = RespClient.from_url(f"redis://127.0.0.1:{port}/0", timeout=5)
+    try:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(client.ping(), timeout=0.1)
+        # Отмена сбросила соединение и освободила lock (FIX(audit2-1)).
+        assert not client._lock.locked()
+        assert await client.ping() is True  # новая попытка — новое соединение
+        assert connections == 2
+    finally:
+        await client.aclose()
+        srv.close()
+        await srv.wait_closed()
+
+
+async def test_backends_create_one_client_not_per_request(
+    server: FakeRedisServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created = 0
+    real_from_url = RespClient.from_url
+
+    def counting_from_url(url: str, **kwargs: Any) -> RespClient:
+        nonlocal created
+        created += 1
+        return real_from_url(url, **kwargs)
+
+    monkeypatch.setattr("mcp_gateway.backends.RespClient.from_url", counting_from_url)
+    cache = RedisTokenCache(server.url)
+    limiter = RedisRateLimiter(server.url)
+    try:
+        for i in range(3):
+            await cache.set(f"key{i}", "token-value", ttl_seconds=60)
+            assert await cache.get(f"key{i}") == "token-value"
+            decision = await limiter.allow("subject", 10, 60.0)
+            assert decision.allowed
+        # /ready использует тот же экземпляр клиента (FIX(3.3)).
+        assert cache.redis_client is cache._client
+        assert limiter.redis_client is limiter._client
+    finally:
+        await cache.aclose()
+        await limiter.aclose()
+    assert created == 2  # по одному клиенту на бэкенд, не на запрос
+
+
+# --- Опциональный integration-тест против реального Redis ----------------------
 
 
 @pytest.mark.redis_integration

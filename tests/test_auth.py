@@ -1,5 +1,6 @@
 """GatewayAuthProvider: JWKS-валидация входящих Bearer + 401/403 ошибки."""
 
+import base64
 import json
 import time
 from collections.abc import Callable
@@ -199,3 +200,80 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.jwt_algorithm == "RS256"
     assert settings.rate_limit_rpm == 120
     assert settings.auth_enabled is True
+
+
+# --- FIX(bug-2.3): nbf как строка ---------------------------------------------
+
+
+async def test_nbf_string_in_future_rejected(
+    jwks: dict[str, Any], make_token: Callable[..., str]
+) -> None:
+    provider = _provider(jwks)
+    token = make_token({"nbf": str(int(time.time()) + 600)})
+    assert await provider.verify_token(token) is None
+
+
+async def test_nbf_string_in_past_accepted(
+    jwks: dict[str, Any], make_token: Callable[..., str]
+) -> None:
+    provider = _provider(jwks)
+    token = make_token({"nbf": str(int(time.time()) - 600)})
+    verified = await provider.verify_token(token)
+    assert verified is not None
+
+
+async def test_nbf_numeric_in_future_rejected(
+    jwks: dict[str, Any], make_token: Callable[..., str]
+) -> None:
+    provider = _provider(jwks)
+    token = make_token({"nbf": int(time.time()) + 600})
+    assert await provider.verify_token(token) is None
+
+
+async def test_nbf_bool_not_treated_as_number(
+    jwks: dict[str, Any], make_token: Callable[..., str]
+) -> None:
+    provider = _provider(jwks)
+    token = make_token({"nbf": True})
+    assert await provider.verify_token(token) is not None
+
+
+# --- FIX(perf-3.1): структурный фильтр _cheap_precheck до pyjwt ----------------
+
+
+def _b64url_json(value: Any) -> str:
+    return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
+
+
+def test_cheap_precheck_rejects_garbage(jwks: dict[str, Any]) -> None:
+    provider = _provider(jwks)
+    assert provider._cheap_precheck("not-a-jwt") is False
+    assert provider._cheap_precheck("a.b") is False
+    assert provider._cheap_precheck("a.b.") is False
+    assert provider._cheap_precheck("!!!.e30.sig") is False
+
+
+def test_cheap_precheck_header_must_be_json_object(jwks: dict[str, Any]) -> None:
+    provider = _provider(jwks)
+    array_header = base64.urlsafe_b64encode(b"[1,2]").decode().rstrip("=")
+    assert provider._cheap_precheck(f"{array_header}.e30.sig") is False
+
+
+def test_cheap_precheck_bad_kid_rejected(jwks: dict[str, Any]) -> None:
+    provider = _provider(jwks)
+    header = _b64url_json({"alg": "RS256", "kid": "bad kid\n"})
+    assert provider._cheap_precheck(f"{header}.e30.sig") is False
+
+
+def test_cheap_precheck_valid_token_passes(
+    jwks: dict[str, Any], make_token: Callable[..., str]
+) -> None:
+    provider = _provider(jwks)
+    assert provider._cheap_precheck(make_token()) is True
+
+
+def test_cheap_precheck_expired_rejected(
+    jwks: dict[str, Any], make_token: Callable[..., str]
+) -> None:
+    provider = _provider(jwks)
+    assert provider._cheap_precheck(make_token({"exp": int(time.time()) - 600})) is False

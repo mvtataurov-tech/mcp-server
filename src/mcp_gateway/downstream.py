@@ -379,14 +379,16 @@ def make_service_client(
             # dev-mode / нет auth-контекста — passthrough. FIX(S2): если есть
             # limiter и известен IP вызывающего (middleware), лимитируем по
             # ip:<addr> — анонимный трафик не падает в общий бакет со всеми.
-            # Фоновые задачи без request-контекста не идентифицируемы — пропуск.
+            # FIX(edge-1.2): без IP и без identity проверка не пропускается —
+            # неидентифицируемый вызов отклоняется (неконтролируемый канал).
             if rate_limiter is not None:
                 anon_ip = get_current_client_ip()
-                if anon_ip is not None:
-                    subject = f"ip:{anon_ip}"
-                    result = await rate_limiter.check(subject)
-                    if not result.allowed:
-                        raise RateLimitedError(subject, result.retry_after)
+                if anon_ip is None:
+                    raise UnidentifiableCallerError(policy.name)
+                subject = f"ip:{anon_ip}"
+                result = await rate_limiter.check(subject)
+                if not result.allowed:
+                    raise RateLimitedError(subject, result.retry_after)
             return
 
         # FIX(S2): ключ client_id → sub → IP; общего "anonymous"-бакета нет.

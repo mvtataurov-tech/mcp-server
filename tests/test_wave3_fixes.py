@@ -58,15 +58,15 @@ def _make_request(headers: dict[str, str], client_host: str | None = "203.0.113.
 
 
 def test_extract_client_ip_xff_first_left_is_original_client() -> None:
-    """XFF «клиент, прокси» — берём самый левый адрес (оригинальный клиент)."""
+    """XFF «клиент, доверенный прокси» — первый недоверенный справа = клиент."""
     request = _make_request({"X-Forwarded-For": "1.2.3.4, 10.0.0.1"})
-    settings = _settings(trust_proxy_headers=True)
+    settings = _settings(trust_proxy_headers=True, trusted_proxies=["203.0.113.9", "10.0.0.1"])
     assert gateway_server._extract_client_ip(request, settings) == "1.2.3.4"
 
 
 def test_extract_client_ip_real_ip_header() -> None:
     request = _make_request({"X-Real-IP": "5.6.7.8"})
-    settings = _settings(trust_proxy_headers=True)
+    settings = _settings(trust_proxy_headers=True, trusted_proxies=["203.0.113.9"])
     assert gateway_server._extract_client_ip(request, settings) == "5.6.7.8"
 
 
@@ -78,8 +78,8 @@ def test_extract_client_ip_ignored_without_trust_flag() -> None:
 
 def test_extract_client_ip_invalid_header_falls_back_to_peer() -> None:
     """Security: подделка не-IP значением не попадает в ключ rate-limiter'а."""
-    request = _make_request({"X-Forwarded-For": "evil.example, 10.0.0.1"})
-    settings = _settings(trust_proxy_headers=True)
+    request = _make_request({"X-Forwarded-For": "1.2.3.4, evil.example"})
+    settings = _settings(trust_proxy_headers=True, trusted_proxies=["203.0.113.9"])
     assert gateway_server._extract_client_ip(request, settings) == "203.0.113.9"
 
 
@@ -94,8 +94,16 @@ def test_extract_client_ip_trusted_proxies_whitelist() -> None:
 
 def test_extract_client_ip_no_client_and_no_headers() -> None:
     request = _make_request({}, client_host=None)
-    settings = _settings(trust_proxy_headers=True)
+    settings = _settings(trust_proxy_headers=True, trusted_proxies=["203.0.113.9"])
     assert gateway_server._extract_client_ip(request, settings) is None
+
+
+def test_trust_proxy_headers_without_trusted_proxies_fails_fast() -> None:
+    """FIX(sec-4.1): пустой trusted_proxies при trust=true — ValueError на старте."""
+    with pytest.raises(ValueError, match="MCP_TRUSTED_PROXIES"):
+        _settings(trust_proxy_headers=True)
+    # Выключенный trust с пустым списком — допустим (заголовки не читаются).
+    assert _settings(trust_proxy_headers=False).trusted_proxies == []
 
 
 def test_trusted_proxies_env_comma_split(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -136,9 +144,12 @@ def make_gateway_client(
 
     def _make(*, trust_proxy_headers: bool) -> tuple[TestClient, list[str | None]]:
         monkeypatch.setenv("MCP_TRUST_PROXY_HEADERS", "true" if trust_proxy_headers else "false")
+        # FIX(sec-4.1): trust=true требует явный список доверенных прокси;
+        # peer TestClient задаётся реальным IP из этого списка.
+        monkeypatch.setenv("MCP_TRUSTED_PROXIES", "192.0.2.1,10.0.0.1")
         get_settings.cache_clear()
         app = gateway_server.create_app(server=FastMCP("wave3"))
-        return TestClient(app), recorded
+        return TestClient(app, client=("192.0.2.1", 50000)), recorded
 
     yield _make
     get_settings.cache_clear()
@@ -162,7 +173,7 @@ def test_middleware_xff_ignored_without_trust(
     client, recorded = make_gateway_client(trust_proxy_headers=False)
     response = client.get("/health", headers={"X-Forwarded-For": "1.2.3.4, 10.0.0.1"})
     assert response.status_code == 200
-    assert recorded[-1] == "testclient"
+    assert recorded[-1] == "192.0.2.1"
 
 
 # --- 2.2 CircuitBreaker: отмена probe внутри fn() не считается отказом ------------

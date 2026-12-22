@@ -31,15 +31,24 @@ subject_token, audience из политики, scopes_write (upload — запи
 claims через parse_tenant; retry только транспорта и 5xx IdP
 (RetryableTokenExchangeError), прикладные 4xx IdP не повторяются.
 
-Потоковая передача: Starlette спулит файл >1 МБ на диск (SpooledTemporaryFile);
-httpx ``files=`` стримит file-like объект чанками по 64 КБ (FileField.render_data)
-и сам считает Content-Length — файл не держится в памяти целиком. UploadFile
-напрямую в files= передавать нельзя (его read() асинхронный) — передаётся
-``file.file``. Trade-off: чтения spool-файла синхронные (короткие блокировки
-loop'а на чанк); неблокирующий вариант — async-генератор через UploadFile.read.
+Потоковая передача (FIX(bug-2.1)): Starlette спулит файл >1 МБ на диск
+(SpooledTemporaryFile); multipart пересобирается своим boundary и читается
+async-генератором через ``await file.read(64 КБ)`` — Starlette выполняет
+чтение в threadpool, event loop не блокируется на дисковых операциях.
+Генератор передаётся в httpx через ``content=``; при известном размере
+ставится явный Content-Length. Повтор PUT безопасен: генератор создаётся
+заново на каждую попытку и делает ``await file.seek(0)``.
 
 Лимит размера (MCP_UPLOAD_MAX_BYTES, дефолт 10 МБ) проверяется по ``file.size``
-до вызова downstream.
+до вызова downstream; неизвестный размер — 413 (fail closed). Chunked-тело
+без Content-Length ограничено per-path лимитом _MaxBodyMiddleware (spool на
+диск), а ``file.size`` считается парсером при записи чанков.
+
+Защита от multipart-бомб (FIX(sec-4.3)): форма парсится вручную со строгими
+лимитами — 1 файл + 8 полей, не-файловая часть ≤ 64 КБ, boundary ≤ 70 символов
+(RFC 2046); превышение — 413/400 до полной буферизации тела. Путь проверяется
+как в исходном виде, так и после нормализации unquote (FIX(sec-4.2):
+``%2e%2e%2f`` и двойное кодирование не обходят проверку ``..``).
 
 Устойчивость и наблюдаемость (образец DownstreamExecutor):
   * rate limit — RateLimiter с namespace ``{service}:upload`` (отдельный бакет,
@@ -66,25 +75,20 @@ multipart-обвязку), chunked-тело спулится на диск (см
 
 import functools
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import httpx
-from fastapi import (
-    APIRouter,
-    Depends,
-    File,
-    Form,
-    HTTPException,
-    Request,
-    Response,
-    UploadFile,
-)
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastmcp.server.auth import AuthProvider
+from starlette.datastructures import UploadFile
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.formparsers import MultiPartException
 
 from .auth import AuthRateLimitedError, AuthUnavailableError
 from .config import Settings
@@ -120,8 +124,18 @@ from .token_exchange import (
 logger = logging.getLogger(__name__)
 
 _ALLOWED_METHODS = frozenset({"POST", "PUT", "PATCH"})
+_CHUNK_BYTES = 64 * 1024
 _MAX_FILENAME_LEN = 128
 _DEFAULT_CONTENT_TYPE = "application/octet-stream"
+# FIX(sec-4.3): лимиты multipart-парсинга /upload против multipart-бомб:
+# не более 1 файла + 8 полей формы, размер не-файловой части ≤ 64 КБ,
+# boundary не длиннее 70 символов (RFC 2046). Превышение — 413/400 до
+# буферизации тела парсером; общий размер тела ограничивает middleware.
+_MAX_UPLOAD_FILES = 1
+_MAX_UPLOAD_FIELDS = 8
+_MAX_FORM_PART_BYTES = 64 * 1024
+_MAX_BOUNDARY_LEN = 70
+_BOUNDARY_RE = re.compile(r'boundary="?([^";]+)"?', re.IGNORECASE)
 # Запас к MCP_UPLOAD_MAX_BYTES для лимита тела /upload в _MaxBodyMiddleware:
 # multipart-обвязка (boundary, заголовки части) + поля формы service/path/method.
 UPLOAD_BODY_OVERHEAD_BYTES = 64 * 1024
@@ -166,21 +180,37 @@ def _validate_method(method: str) -> str:
     return normalized
 
 
+def _check_path_form(candidate: str) -> None:
+    """Проверки одной формы пути: ведущий /, без traversal/схемы/управляющих."""
+    if not candidate.startswith("/") or candidate.startswith("//"):
+        raise HTTPException(status_code=400, detail="path должен начинаться с '/' (и не с '//')")
+    if ".." in candidate:
+        raise HTTPException(status_code=400, detail="path не должен содержать '..'")
+    if "\\" in candidate or "://" in candidate:
+        raise HTTPException(status_code=400, detail="path не должен содержать схему URL или '\\'")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in candidate):
+        raise HTTPException(status_code=400, detail="path содержит управляющие символы")
+
+
 def _validate_path(path: str) -> None:
     """Путь на downstream: относительный, без traversal и подмены хоста.
 
     Помимо обязательных проверок (ведущий ``/``, отсутствие ``..``) отсекаются
     protocol-relative URL (``//host``), схема (``://``), backslash и управляющие
     символы (CRLF-injection в запрос/логи).
+
+    FIX(sec-4.2): URL-кодированные обходы (``%2e%2e%2f``, двойное кодирование
+    ``%252e``) — путь дополнительно нормализуется ``unquote`` (до 5 раундов)
+    и проверяется теми же правилами: downstream может декодировать путь сам.
     """
-    if not path.startswith("/") or path.startswith("//"):
-        raise HTTPException(status_code=400, detail="path должен начинаться с '/' (и не с '//')")
-    if ".." in path:
-        raise HTTPException(status_code=400, detail="path не должен содержать '..'")
-    if "\\" in path or "://" in path:
-        raise HTTPException(status_code=400, detail="path не должен содержать схему URL или '\\'")
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
-        raise HTTPException(status_code=400, detail="path содержит управляющие символы")
+    _check_path_form(path)
+    decoded = path
+    for _ in range(5):
+        unquoted = unquote(decoded)
+        if unquoted == decoded:
+            break
+        decoded = unquoted
+        _check_path_form(decoded)
 
 
 def _safe_filename(raw: str | None) -> str:
@@ -233,9 +263,9 @@ async def proxy_to_downstream(
     Authorization/X-Request-ID/X-Tenant-ID/X-API-Version → HTTP-вызов под
     breaker'ом сервиса (guarded_response). Retry — только PUT (идемпотентен),
     одна дополнительная попытка, только транспортные ошибки: 5xx не ретраится,
-    файл уже мог быть обработан. Повтор безопасен: FileField.render_data
-    делает seek(0) перед чтением. Ответ читается с капом MAX_BODY_BYTES
-    (request_limited) и возвращается как есть, включая 4xx/5xx.
+    файл уже мог быть обработан. Повтор безопасен: multipart-генератор
+    создаётся заново и делает await file.seek(0). Ответ читается с капом
+    MAX_BODY_BYTES (request_limited) и возвращается как есть, включая 4xx/5xx.
 
     Dev-mode (caller=None) — вызов без Bearer, как passthrough executor'а.
     Ошибки маппятся в HTTPException: 500 (exchange не настроен), 502 (IdP
@@ -293,23 +323,50 @@ async def proxy_to_downstream(
                     status_code=400, detail="Имя поля формы содержит управляющие символы"
                 )
 
+    # FIX(bug-2.1): multipart собирается вручную и читается async-генератором
+    # через await file.read() (Starlette выполняет чтение spool-файла в
+    # threadpool) — event loop не блокируется на дисковых чтениях, в отличие
+    # от httpx files= с синхронным file-объектом.
+    boundary = uuid.uuid4().hex
+    filename = _safe_filename(file.filename)
+    content_type = _safe_content_type(file.content_type)
+    field_parts = [
+        (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'
+        ).encode()
+        for name, value in (extra_fields or {}).items()
+    ]
+    file_header = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+        f"Content-Type: {content_type}\r\n\r\n"
+    ).encode()
+    epilogue = f"\r\n--{boundary}--\r\n".encode()
+    headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+    if file.size is not None:
+        # Явный Content-Length: httpx не добавляет Transfer-Encoding: chunked.
+        headers["Content-Length"] = str(
+            sum(len(part) for part in field_parts) + len(file_header) + file.size + len(epilogue)
+        )
+
+    async def _multipart_body() -> AsyncIterator[bytes]:
+        # seek(0) на каждой попытке: повтор PUT безопасно перечитывает файл.
+        await file.seek(0)
+        for part in field_parts:
+            yield part
+        yield file_header
+        while chunk := await file.read(_CHUNK_BYTES):
+            yield chunk
+        yield epilogue
+
     try:
 
         async def _send() -> httpx.Response:
-            # files= стримит spool-файл чанками 64 КБ и сам ставит
-            # Content-Length; UploadFile целиком в память не читается.
             return await request_limited(
                 client,
                 method,
                 url,
-                files={
-                    "file": (
-                        _safe_filename(file.filename),
-                        file.file,
-                        _safe_content_type(file.content_type),
-                    )
-                },
-                data=dict(extra_fields) if extra_fields else None,
+                content=_multipart_body(),
                 headers=headers,
             )
 
@@ -495,17 +552,55 @@ def create_upload_router(
 
     @router.post("/upload")
     async def upload(
-        file: Annotated[UploadFile, File(...)],
-        service: Annotated[str, Form(...)],
-        path: Annotated[str, Form(...)],
-        method: Annotated[str, Form()] = "POST",
+        request: Request,
         caller: Annotated[AuthenticatedCaller | None, Depends(require_authenticated_user)] = None,
     ) -> Response:
         started = time.monotonic()
         service_label = "unknown"
         status_code = 500
         error_type: str | None = "internal"
+        file: UploadFile | None = None
         try:
+            # FIX(sec-4.3): длина boundary проверяется ДО парсинга тела.
+            boundary_match = _BOUNDARY_RE.search(request.headers.get("content-type", ""))
+            if boundary_match and len(boundary_match.group(1)) > _MAX_BOUNDARY_LEN:
+                raise HTTPException(
+                    status_code=400, detail="Слишком длинный multipart boundary (лимит 70)"
+                )
+            # FIX(sec-4.3): ручной парсинг формы со строгими лимитами вместо
+            # дефолтов FastAPI (1000 файлов/полей, 1 МБ на часть): тысячи
+            # мелких частей или гигантское поле отсекаются парсером сразу.
+            try:
+                form = await request.form(
+                    max_files=_MAX_UPLOAD_FILES,
+                    max_fields=_MAX_UPLOAD_FIELDS,
+                    max_part_size=_MAX_FORM_PART_BYTES,
+                )
+            except (MultiPartException, StarletteHTTPException) as exc:
+                # Starlette конвертирует MultiPartException в HTTPException(400)
+                # с текстом парсера; для /upload превышение лимитов — 413.
+                raise HTTPException(
+                    status_code=413,
+                    detail=(
+                        "multipart-запрос отклонён: превышен лимит числа частей/полей "
+                        "или размера поля формы"
+                    ),
+                ) from exc
+            raw_file = form.get("file")
+            service = form.get("service")
+            path = form.get("path")
+            method = form.get("method", "POST")
+            if (
+                not isinstance(raw_file, UploadFile)
+                or not isinstance(service, str)
+                or not isinstance(path, str)
+                or not isinstance(method, str)
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Ожидаются file (файл), service и path (строки); method — строка",
+                )
+            file = raw_file
             http_method = _validate_method(method)
             policy = by_name.get(service)
             if policy is None:
@@ -516,7 +611,16 @@ def create_upload_router(
             service_label = policy.name
             _validate_path(path)
 
-            if file.size is not None and file.size > settings.upload_max_bytes:
+            # FIX(edge-1.1): размер проверяется всегда. Starlette считает
+            # file.size при записи чанков (в т.ч. chunked без Content-Length);
+            # если размер неизвестен — fail closed, а не пропуск проверки.
+            # Chunked-тело дополнительно ограничено per-path лимитом middleware.
+            if file.size is None:
+                raise HTTPException(
+                    status_code=413,
+                    detail="Не удалось определить размер файла — запрос отклонён",
+                )
+            if file.size > settings.upload_max_bytes:
                 raise HTTPException(
                     status_code=413,
                     detail=(
@@ -539,8 +643,14 @@ def create_upload_router(
                         )
                 else:
                     # Dev-mode без auth-контекста: лимит по IP, как в hook-пути.
+                    # FIX(edge-1.2): без IP проверка не пропускается — отказ.
                     anon_ip = get_current_client_ip()
-                    caller_key = f"ip:{anon_ip}" if anon_ip else None
+                    if anon_ip is None:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=str(UnidentifiableCallerError(policy.name)),
+                        )
+                    caller_key = f"ip:{anon_ip}"
                 if caller_key is not None:
                     try:
                         decision = await limiter.check(caller_key)
@@ -585,6 +695,10 @@ def create_upload_router(
             error_type = _ERROR_TYPE_BY_STATUS.get(status_code, "http_error")
             raise
         finally:
+            # Spool-файл закрывается на любом исходе (включая ошибки валидации);
+            # повторное закрытие после proxy_to_downstream идемпотентно.
+            if file is not None:
+                await file.close()
             if metrics is not None:
                 metrics.incr(
                     "upload_requests_total", service=service_label, status=str(status_code)

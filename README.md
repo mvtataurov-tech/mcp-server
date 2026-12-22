@@ -158,7 +158,7 @@ curl -X POST http://localhost:8080/upload \
 | `MCP_REQUIRED_SCOPES` | — | Scopes, из которых нужен хотя бы один (через запятую; пусто — не проверять) |
 | `MCP_AUTH_FAIL_LIMIT`, `MCP_AUTH_FAIL_WINDOW` | `30`, `60` | Неудачных проверок с IP за окно до 429 |
 | `MCP_TRUST_PROXY_HEADERS` | `false` | Читать IP клиента из `X-Forwarded-For` |
-| `MCP_TRUSTED_PROXIES` | — | IP и CIDR доверенных прокси; без списка при включённых заголовках пишется предупреждение |
+| `MCP_TRUSTED_PROXIES` | — | IP и CIDR доверенных прокси; обязателен при `MCP_TRUST_PROXY_HEADERS=true` (пустой список останавливает старт) |
 | **Token exchange** | | |
 | `MCP_TOKEN_EXCHANGE_URL` | — | Token endpoint IdP |
 | `MCP_TOKEN_EXCHANGE_CLIENT_ID` | — | Client id шлюза |

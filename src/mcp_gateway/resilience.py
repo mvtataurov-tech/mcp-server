@@ -206,10 +206,13 @@ async def guarded_response(
 ) -> httpx.Response:
     """Выполнить HTTP-вызов под breaker'ом сервиса (FIX(audit2-3)).
 
-    Отказом считаются исключения транспорта/таймауты и ответы 502/503/504 (все 5xx — при count_500); ответ 4xx
-    (включая 429) — признак живого сервиса. Ответ 5xx возвращается вызывающему
-    как обычный ``httpx.Response`` (контракт вызова не меняется), но breaker
-    его учитывает; при открытом breaker выбрасывается CircuitOpenError.
+    Отказом считаются исключения транспорта/таймауты и ответы 502/503/504
+    (все 5xx — при count_500, 429 — при count_429); прочие 4xx (400/401/403/404…)
+    — признак живого сервиса и счётчик сбоев НЕ инкрементируют (FIX(bug-2.2):
+    один некорректный запрос пользователя не открывает breaker для всех).
+    Ответ 5xx возвращается вызывающему как обычный ``httpx.Response`` (контракт
+    вызова не меняется), но breaker его учитывает; при открытом breaker
+    выбрасывается CircuitOpenError.
     """
 
     async def _inner() -> httpx.Response:
@@ -314,10 +317,13 @@ class CircuitBreakerRegistry:
     же DownstreamExecutor'а) — ``open_breakers`` дедуплицирует имена.
     """
 
-    def __init__(self, *, count_500: bool = False) -> None:
+    def __init__(self, *, count_500: bool = False, count_429: bool = False) -> None:
         self._breakers: list[CircuitBreaker] = []
         # FIX(audit4-6): политика статусов-отказов для всех HTTP-breaker'ов реестра.
-        self.failure_statuses = ALL_5XX_FAILURE_STATUSES if count_500 else DEFAULT_FAILURE_STATUSES
+        # FIX(bug-2.2): 4xx по умолчанию не отказы; 429 — opt-in (MCP_CB_COUNT_429),
+        # по аналогии с count_500.
+        base = ALL_5XX_FAILURE_STATUSES if count_500 else DEFAULT_FAILURE_STATUSES
+        self.failure_statuses = (base | frozenset({429})) if count_429 else base
 
     def register(self, breaker: CircuitBreaker) -> None:
         """Добавить breaker под наблюдение readiness-пробы.

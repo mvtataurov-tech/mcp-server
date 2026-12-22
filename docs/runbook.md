@@ -185,7 +185,7 @@ curl -s -o /dev/null -w '%{http_code}\n' localhost:8080/mcp \
 
 - Остановка пода: preStop 3 с и `MCP_SHUTDOWN_TIMEOUT` (20 с) укладываются в `terminationGracePeriodSeconds: 40`; при увеличении таймаута поднимайте оба значения.
 - `/metrics`: задайте `MCP_METRICS_TOKEN` или закройте порт NetworkPolicy (`deploy/k8s/05-networkpolicy.yaml`; поправьте namespace'ы и egress, при нестандартных портах правьте разрешения).
-- За балансировщиком задайте `MCP_TRUSTED_PROXIES` (IP/CIDR). Иначе при `MCP_TRUST_PROXY_HEADERS=true` ключ rate limit подделывается заголовком (на старте предупреждение).
+- За балансировщиком задайте `MCP_TRUSTED_PROXIES` (IP/CIDR). При `MCP_TRUST_PROXY_HEADERS=true` без списка шлюз не стартует (валидатор Settings): иначе ключ rate limit подделывался бы заголовком от любого peer.
 - В production `MCP_READY_VERBOSE_ERRORS=false` (в манифестах так): `/ready` не раскрывает имена сервисов.
 - `MCP_ALLOWED_HOSTS` проверяет также `MCP_TOKEN_EXCHANGE_URL` и `MCP_OIDC_JWKS_URL`.
 - Пароль и пользователь в `MCP_REDIS_URL` задаются в процентной записи (`p%40ss` для `p@ss`).

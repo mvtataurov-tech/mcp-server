@@ -514,8 +514,9 @@ Meta-tools и billing-tools возвращают словарь `{"error": "<к�
 | `Политика сервиса …` | Исправьте поле в `services.yaml` (тип, диапазон, дубликат имени) |
 | `требуется https://` | Используйте https или `MCP_ALLOW_INSECURE_URLS=true` для dev |
 | `не входит в MCP_ALLOWED_HOSTS` | Добавьте хост или исправьте URL |
+| `MCP_TRUST_PROXY_HEADERS=true требует непустой MCP_TRUSTED_PROXIES` | Задайте IP/CIDR доверенных прокси или выключите чтение заголовков |
 
-Предупреждения при старте, на которые стоит реагировать: `MCP_TRUSTED_PROXIES` пуст при `MCP_TRUST_PROXY_HEADERS=true`, `/metrics` без токена, Redis без TLS, `base_url` по http, неизвестное имя в `MCP_READY_REQUIRED_SERVICES`, `MCP_READY_REQUIRED_SERVICES` не задан при нескольких сервисах.
+Предупреждения при старте, на которые стоит реагировать: `/metrics` без токена, Redis без TLS, `base_url` по http, неизвестное имя в `MCP_READY_REQUIRED_SERVICES`, `MCP_READY_REQUIRED_SERVICES` не задан при нескольких сервисах.
 
 ## Обновление и откат
 

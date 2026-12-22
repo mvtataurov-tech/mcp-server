@@ -284,9 +284,11 @@ def _extract_client_ip(request: Request, settings: Settings) -> str | None:
     FIX(S4): при непустом ``trusted_proxies`` (одиночные IP и CIDR) цепочка XFF
     разбирается справа налево: доверенные прокси пропускаются, первый
     недоверенный адрес и есть клиент. Левый элемент XFF задаёт сам клиент, и
-    брать его вслепую нельзя (подделка ключа rate limiter'а). Пустой
-    ``trusted_proxies`` сохраняет прежнее поведение «доверять любому peer, брать
-    левый адрес» — оно небезопасно, при старте логируется предупреждение.
+    брать его вслепую нельзя (подделка ключа rate limiter'а). FIX(sec-4.1):
+    ``trust_proxy_headers=true`` с пустым ``trusted_proxies`` запрещено
+    валидатором Settings (fail fast на старте) — прежний режим «доверять
+    любому peer» позволял подделку IP напрямую с клиента. Ветка пустого
+    списка ниже оставлена только для совместимости с прямыми вызовами.
 
     Returns:
         IP клиента либо None, если неизвестен (нет client и нет заголовков).
@@ -541,6 +543,7 @@ def _build_token_exchange(
         max_cache_ttl=settings.token_cache_max_ttl_seconds,
         metrics=metrics,
         limits=settings.http_limits(),
+        ignore_sub=settings.token_cache_ignore_sub,
     )
 
 
@@ -828,7 +831,9 @@ def create_app(
     # FIX(S3): реестр circuit breaker'ов процесса — создаётся до сборки сервера,
     # пробрасывается в create_server (регистрация legacy/per-service/billing
     # breaker'ов) и в health-router (/ready → 503 при любом open-breaker).
-    cb_registry = CircuitBreakerRegistry(count_500=settings.cb_count_500)
+    cb_registry = CircuitBreakerRegistry(
+        count_500=settings.cb_count_500, count_429=settings.cb_count_429
+    )
     # FIX(3.3): redis-бэкенды процесса (RedisTokenCache/RedisRateLimiter) —
     # /ready пингует уже открытое соединение бэкенда вместо нового RespClient
     # на каждую проверку; заполняется внутри _build_default_server.
@@ -1030,12 +1035,8 @@ def create_app(
     # извлекается через _extract_client_ip (X-Forwarded-For / X-Real-IP при
     # trust_proxy_headers и доверенном peer), иначе все клиенты делили бы
     # один бакет ip:<proxy_ip>.
-    if settings.trust_proxy_headers and not settings.trusted_proxies:
-        logger.warning(
-            "MCP_TRUST_PROXY_HEADERS=true без MCP_TRUSTED_PROXIES: заголовок "
-            "X-Forwarded-For принимается от любого peer и подделывается клиентом "
-            "(ключ rate limit). Задайте trusted_proxies (IP/CIDR ваших прокси)."
-        )
+    # FIX(sec-4.1): сочетание trust_proxy_headers=true с пустым trusted_proxies
+    # отсекается валидатором Settings на старте — warning здесь недостижим.
 
     # FIX(P4): чистый ASGI-middleware вместо @app.middleware("http")
     # (BaseHTTPMiddleware запускает приложение в отдельной задаче, буферизует

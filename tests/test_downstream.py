@@ -8,7 +8,11 @@ import httpx
 import pytest
 
 from mcp_gateway import downstream
-from mcp_gateway.downstream import RateLimitedError, make_service_client
+from mcp_gateway.downstream import (
+    RateLimitedError,
+    UnidentifiableCallerError,
+    make_service_client,
+)
 from mcp_gateway.ratelimit import RateLimiter
 from mcp_gateway.service_policy import ServicePolicy
 from mcp_gateway.token_exchange import ServiceToken
@@ -121,3 +125,17 @@ async def test_rate_limit_blocks_second_call(monkeypatch: pytest.MonkeyPatch) ->
     await client.get("/orders/1")
     with pytest.raises(RateLimitedError):
         await client.get("/orders/2")
+
+
+async def test_no_context_no_ip_with_limiter_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FIX(edge-1.2): без identity и без IP проверка лимита не пропускается."""
+    monkeypatch.setattr(downstream, "_current_access_token", lambda: None)
+    monkeypatch.setattr(downstream, "get_current_client_ip", lambda: None)
+    client = make_service_client(
+        _policy(),
+        StubExchange(),  # type: ignore[arg-type]
+        rate_limiter=RateLimiter(limit=5),
+    )
+
+    with pytest.raises(UnidentifiableCallerError):
+        await client.get("/orders/1")

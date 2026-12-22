@@ -158,6 +158,9 @@ class Settings(BaseSettings):
     allow_insecure_urls: bool = False
     # FIX(audit3-2): считать отказом breaker'а и HTTP 500 (по умолчанию только 502/503/504).
     cb_count_500: bool = False
+    # FIX(bug-2.2): считать отказом breaker'а и HTTP 429 (opt-in, по аналогии с
+    # cb_count_500). Прочие 4xx (400/401/403/404…) не открывают breaker никогда.
+    cb_count_429: bool = False
     # FIX(audit2-8): явный base_url legacy-сервиса (приоритетнее servers[0] спеки)
     # и allowlist хостов (пусто — без ограничений).
     legacy_base_url: str | None = None
@@ -225,6 +228,12 @@ class Settings(BaseSettings):
             "MCP_TOKEN_CACHE_MAX_TTL_SECONDS", "TOKEN_CACHE_MAX_TTL_SECONDS"
         ),
     )
+    # FIX(edge-1.3): ключ кэша без sub — только client_id/azp (+ audience, scopes,
+    # tenant). Opt-in против thrashing, когда IdP ротирует sub на каждую сессию.
+    # ВНИМАНИЕ: обменные токены разделяются между subject'ами одного client_id —
+    # допустимо только когда client_id уникален per-user (иначе пользователь может
+    # получить токен, выпущенный по subject-токену другого пользователя).
+    token_cache_ignore_sub: bool = False
 
     # --- Rate limit (Redis опционален) ---
     # off   — gateway не лимитит; полагаемся на IdP/ingress/downstream;
@@ -328,6 +337,22 @@ class Settings(BaseSettings):
         if self.http_max_keepalive_connections > self.http_max_connections:
             raise ValueError(
                 "MCP_HTTP_MAX_KEEPALIVE_CONNECTIONS не может превышать MCP_HTTP_MAX_CONNECTIONS"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_trusted_proxies_required(self) -> "Settings":
+        """FIX(sec-4.1): trust_proxy_headers без списка доверенных прокси — fail fast.
+
+        Пустой список прежде означал «доверять любому peer»: X-Forwarded-For
+        подделывался напрямую с клиента (обход лимитов auth и rate limit).
+        Включение чтения заголовков требует явных IP/CIDR доверенных прокси.
+        """
+        if self.trust_proxy_headers and not self.trusted_proxies:
+            raise ValueError(
+                "MCP_TRUST_PROXY_HEADERS=true требует непустой MCP_TRUSTED_PROXIES "
+                "(IP/CIDR доверенных прокси): пустой список доверяет заголовкам от "
+                "любого peer и позволяет подменить IP клиента"
             )
         return self
 

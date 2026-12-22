@@ -183,7 +183,8 @@
 - `MCP_RATE_LIMIT_WINDOW` меньше 1;
 - политика сервиса не проходит проверку (Ф-17, Ф-18) или имена повторяются;
 - URL IdP, JWKS или issuer не https и нет `MCP_ALLOW_INSECURE_URLS=true` (localhost допускается);
-- хост из URL не входит в непустой `MCP_ALLOWED_HOSTS`.
+- хост из URL не входит в непустой `MCP_ALLOWED_HOSTS`;
+- `MCP_TRUST_PROXY_HEADERS=true` при пустом `MCP_TRUSTED_PROXIES` (заголовки принимались бы от любого peer — подмена IP клиента и обход лимитов).
 
 ## 7. Критерии приёмки
 
