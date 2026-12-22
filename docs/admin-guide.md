@@ -188,6 +188,7 @@ Redis нужен, когда требуется общий кэш токенов
 | **Сервис** | | | |
 | `MCP_HOST`, `MCP_PORT` | `0.0.0.0`, `8080` | Адрес и порт | Сетевой интерфейс и порт, на которых слушает HTTP-сервер (`/mcp`, `/health`, `/ready`, `/metrics`) |
 | `MCP_LOG_LEVEL` | `INFO` | Уровень логирования | Подробность логов шлюза; `DEBUG` полезен при диагностике, но увеличивает объём логов |
+| `MCP_LOG_FORMAT` | `text` | Формат логов: `text` или `json` | В PROD ставьте `json` (12-Factor): одна JSON-строка на событие с полями `timestamp`, `level`, `message`, `request_id`, `service`; вывод в stdout |
 | `MCP_METRICS_TOKEN` | — | Если задан, `/metrics` требует `Authorization: Bearer` | Защита эндпоинта метрик Prometheus; без токена метрики открыты всем, кто достанет до порта |
 | `MCP_SHUTDOWN_TIMEOUT` | `20` | Время на корректную остановку, с (меньше `terminationGracePeriodSeconds`) | Сколько шлюз дожидается завершения текущих запросов и закрытия соединений при остановке pod'а |
 | `MCP_SERVICES_CONFIG_PATH` | — | YAML с политиками сервисов | Список подключённых сервисов: адреса, audience, scopes, таймауты, лимиты (формат — в разделе «Импорт спецификации API») |
@@ -410,6 +411,10 @@ Redis нужен, когда требуется общий кэш токенов
 | `upload_*`, `upload_circuit_breaker` | Проксирование файлов через `/upload` — см. «Настройка upload endpoint'а» |
 
 На что настроить оповещения: не готовые реплики (`/ready` 503), открытые breaker'ы (`mcp_circuit_breaker_state` = 2), частые переходы в `open` (`mcp_circuit_breaker_state_changes_total`) и рост `rejected` (`mcp_circuit_breaker_calls_total`), всплеск `errors_total`, ненулевые `token_cache_errors_total` и `rate_limit_backend_errors_total`, рост 401 и 429 на `/mcp`.
+
+### Логи
+
+Каждая запись несёт сквозной `request_id`: middleware берёт валидный входящий `X-Request-ID` (символы `[A-Za-z0-9._-]`, до 64; иначе генерируется uuid4 — защита от log injection) и эхом возвращает его в ответе. В `MCP_LOG_FORMAT=json` каждое сообщение — одна JSON-строка (`timestamp`, `level`, `message`, `request_id`, `service=mcp-gateway`), удобно для Loki/ELK. Секреты маскируются фильтром ДО форматирования: `Bearer <JWT>` → `Bearer ***`, отдельные JWT и присваивания `password/secret/client_secret/api_key` → `***`, включая traceback исключений. Сбой маскирования не роняет вывод логов (fallback на исходную строку + однократный warning).
 
 ## Расшифровка кодов ошибок
 

@@ -120,6 +120,7 @@ curl -X POST http://localhost:8080/upload \
 | **Сервис** | | |
 | `MCP_HOST`, `MCP_PORT` | `0.0.0.0`, `8080` | Адрес и порт |
 | `MCP_LOG_LEVEL` | `INFO` | Уровень логирования |
+| `MCP_LOG_FORMAT` | `text` | Формат логов: `text` (DEV) или `json` (PROD, 12-Factor) — JSON-строки с `timestamp/level/message/request_id/service`; секреты (Bearer/JWT, password/secret) маскируются до вывода |
 | `MCP_METRICS_TOKEN` | — | Если задан, `/metrics` требует `Authorization: Bearer` |
 | `MCP_SHUTDOWN_TIMEOUT` | `20` | Время на корректную остановку, с (меньше `terminationGracePeriodSeconds`) |
 | `MCP_SERVICES_CONFIG_PATH` | — | YAML с политиками сервисов |

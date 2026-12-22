@@ -44,8 +44,10 @@ import functools
 import hmac
 import ipaddress
 import logging
+import re
 import signal
 import tempfile
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, suppress
@@ -59,7 +61,7 @@ from fastmcp import FastMCP
 from fastmcp.server.auth import AuthProvider
 from fastmcp.server.http import StarletteWithLifespan, create_streamable_http_app
 from fastmcp.server.providers.openapi import RouteMap
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
@@ -80,6 +82,7 @@ from .downstream import (
 )
 from .health import get_health_router
 from .index import build_index
+from .logging_config import request_id_var, setup_logging
 from .meta_limit import MetaToolRateLimitMiddleware
 from .meta_tools import register_meta_tools
 from .metrics import MetricsRegistry
@@ -332,6 +335,43 @@ def _extract_client_ip(request: Request, settings: Settings) -> str | None:
             "X-Real-IP: некорректный IP %r (peer=%s) — откат на client.host", candidate, peer
         )
     return peer
+
+
+# Входящий X-Request-ID принимается только в безопасном формате (защита от
+# log injection через заголовок); иначе генерируется свежий uuid4.
+_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
+class _RequestIDMiddleware:
+    """Сквозной correlation ID для логов (чистый ASGI, logging_config.py).
+
+    Берёт валидный входящий ``X-Request-ID`` или генерирует uuid4, ставит в
+    contextvar на время запроса (finally/reset) и эхом возвращает в ответе.
+    RequestIDFilter добавляет request_id в каждую запись лога.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(
+        self, scope: dict[str, Any], receive: Callable[..., Any], send: Callable[..., Any]
+    ) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        incoming = Headers(scope=scope).get("x-request-id", "")
+        request_id = incoming if _REQUEST_ID_RE.fullmatch(incoming) else uuid.uuid4().hex
+        token = request_id_var.set(request_id)
+
+        async def _send(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["X-Request-ID"] = request_id
+            await send(message)
+
+        try:
+            await self.app(scope, receive, _send)
+        finally:
+            request_id_var.reset(token)
 
 
 # Chunked-тело до 1 МБ живёт в памяти spool'а, больше — на диске (FIX(upload)).
@@ -1057,6 +1097,8 @@ def create_app(
             else None
         ),
     )
+    # Внешний слой: request_id доступен всем внутренним middleware и роутам.
+    app.add_middleware(_RequestIDMiddleware)
 
     # FIX(N8): services_ready по факту монтирования, а не наличия YAML-политик.
     # Политики есть, но все спеки битые → mounted=0 → not_ready. Для внешнего
@@ -1125,10 +1167,7 @@ class _GracefulUvicornServer(uvicorn.Server):
 def main() -> None:
     """Точка входа: запуск сервера через uvicorn + graceful shutdown по SIGTERM."""
     settings = get_settings()
-    logging.basicConfig(
-        level=settings.log_level,
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    )
+    setup_logging(settings.log_level, settings.log_format)
     logger.info("Starting mcp-gateway on %s:%s", settings.host, settings.port)
 
     app = create_app()
@@ -1137,6 +1176,9 @@ def main() -> None:
         host=settings.host,
         port=settings.port,
         log_level=settings.log_level.lower(),
+        # Наши хендлеры/форматтеры (setup_logging); uvicorn не переконфигурирует
+        # логирование своим dictConfig.
+        log_config=None,
         # FIX(B9): без таймаута долгие SSE-потоки подвешивали остановку до SIGKILL.
         timeout_graceful_shutdown=settings.shutdown_timeout,
     )

@@ -18,6 +18,9 @@ dependencies = [
     "mcp>=1.0,<2",
     "fastapi>=0.115.0",
     "uvicorn>=0.32.0",
+    # Структурированные JSON-логи (12-Factor): лёгкий форматтер поверх stdlib
+    # logging, без тяжёлых фреймворков (logging_config.py).
+    "python-json-logger>=2.0.0",
     "httpx>=0.27.0",
     "pydantic-settings>=2.6.0",
     # Пакета redis здесь больше нет: gateway использует ровно 7 команд

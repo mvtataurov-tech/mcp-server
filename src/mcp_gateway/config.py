@@ -71,6 +71,8 @@ class Settings(BaseSettings):
     # для Redis-free baseline (memory/local/off) не требуется и не проверяется.
     redis_url: str | None = Field(None, validation_alias=AliasChoices("MCP_REDIS_URL", "REDIS_URL"))
     log_level: str = "INFO"
+    # Формат логов: text (DEV) или json (PROD, 12-Factor) — logging_config.py.
+    log_format: str = Field("text", validation_alias="MCP_LOG_FORMAT", pattern="^(text|json)$")
 
     # Лимиты шейпера ответов (invoke_operation и meta-tools).
     max_response_chars: int = 16000  # ~4000 токенов (грубо 1 токен ≈ 4 символа)
