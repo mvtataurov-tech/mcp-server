@@ -79,7 +79,7 @@ mcp-gateway — MCP-сервер (Streamable HTTP, `/mcp`), который пр�
 | 16 | IdP | внешняя система | Выдаёт токены, публикует JWKS, выполняет token exchange |
 | 17 | Downstream-сервисы | внешние системы | Внутренние API. Проверяют токен своей audience |
 | 18 | Шейпер ответов и ошибок | `shaping.py`, `errors.py` | Ограничивает размер ответа, сокращает списки, превращает ошибки в структуры `{"error": …}` без трассировок и секретов |
-| 19 | Метрики | `metrics.py` | Счётчики, задержки и состояние breaker'ов в JSON на `/metrics`; для upload — `upload_requests_total`, `upload_errors_total`, `upload_latency_seconds`, `upload_bytes_total`, gauge `upload_circuit_breaker` |
+| 19 | Метрики | `metrics.py` | Счётчики, задержки и состояние breaker'ов в JSON на `/metrics`; breaker'ы — `mcp_circuit_breaker_state` (0/1/2), `mcp_circuit_breaker_calls_total{service,result}`, `mcp_circuit_breaker_state_changes_total{service,target_state}`; для upload — `upload_requests_total`, `upload_errors_total`, `upload_latency_seconds`, `upload_bytes_total`, gauge `upload_circuit_breaker` |
 | 20 | Redis | внешняя система (опционально) | Общий backend кэша обменных токенов и счётчиков лимита между репликами; доступ через (15). Без Redis — память pod'а |
 | 21 | Upload-прокси | `upload.py` | `POST /upload` (opt-in): проксирование файлов мимо MCP. Bearer через (4), валидация service/path/method/размера, бакет (12) `{service}:upload`, обмен (13) со `scopes_write`, breaker (14) `{service}:upload`, потоковый multipart, passthrough-ответ с обрезкой до `MCP_MAX_RESPONSE_CHARS` |
 
@@ -149,6 +149,6 @@ Kubernetes убирает pod из endpoints, `preStop` ждёт 3 с, зате�
 | Ключи JWKS | память pod'а | При сбое IdP используются прежние ключи до `MCP_JWKS_MAX_STALE`, затем 503 |
 | Токены сервисов | память pod'а или Redis | Сбой кэша не прерывает вызов: выполняется обмен, ошибка пишется в метрику |
 | Счётчики лимита | память pod'а или Redis | `fail_closed` (по умолчанию) отклоняет вызов, `fail_open` пропускает |
-| Состояние breaker'ов | память pod'а | Теряется при рестарте; не общее между репликами |
+| Состояние breaker'ов и окно исходов | память pod'а | Теряется при рестарте; не общее между репликами. Окно — deque меток времени с ленивой очисткой устаревших записей |
 
 Подробности по backend'ам и их компромиссам — в [`state-backends.md`](state-backends.md).

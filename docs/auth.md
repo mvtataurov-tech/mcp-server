@@ -106,7 +106,7 @@ Downstream-сервис проверяет токен своей audience
 
 ## 8. Ограничения
 
-1. Circuit breaker локальный на pod; суммарный порог ≈ порог × число реплик.
+1. Circuit breaker локальный на pod и открывается по доле отказов в скользящем окне (`MCP_CB_WINDOW_SECONDS` / `MCP_CB_FAILURE_RATE_THRESHOLD`); downstream может получить до `минимальный объём окна × число реплик` ошибок до открытия всех breaker'ов.
 2. Fixed-window лимит в Redis допускает всплеск до 2× лимита на границе окон.
 3. `private_key_jwt` и mTLS для аутентификации клиента шлюза не реализованы.
 4. `MCP_REQUIRED_SCOPES` проверяется на вызовах сервисов и в курированных tools; `search_operations` и `describe_operation` его не проверяют, они только читают метаданные.

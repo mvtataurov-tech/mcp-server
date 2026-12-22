@@ -195,7 +195,9 @@ curl -s -o /dev/null -w '%{http_code}\n' localhost:8080/mcp \
 
 - `/ready` отдаёт 503 при пустом кэше JWKS и при открытом breaker сервиса из `MCP_READY_REQUIRED_SERVICES`. Для прочих сервисов ответ 200 с `"degraded": [...]`. Если список пуст, любой открытый breaker даёт 503: при нескольких сервисах задайте список, иначе один сервис выводит из балансировки все поды.
 - На сервис два breaker'а: `<service>` (обмен токена) и `<service>:http` (HTTP-вызов); при включённом upload добавляется `<service>:upload`. В `MCP_READY_REQUIRED_SERVICES` указывается имя сервиса.
-- HTTP 500 breaker не открывает (только 502/503/504); `MCP_CB_COUNT_500=true` включает счёт 500.
+- HTTP 500 breaker не открывает (только 502/503/504); `MCP_CB_COUNT_500=true` включает счёт 500, `MCP_CB_COUNT_429=true` — счёт 429. Прочие 4xx не открывают breaker никогда.
+- Breaker открывается по доле отказов в скользящем окне: `MCP_CB_WINDOW_SECONDS` (60 с) и `MCP_CB_FAILURE_RATE_THRESHOLD` (0.5); минимальный объём вызовов в окне до оценки — `cb_failure_threshold` политики. Пачка сетевых глюков при живом сервисе breaker не открывает; чередующиеся ошибки — открывают, если доля отказов достигла порога.
+- Телеметрия breaker'ов в `/metrics`: `mcp_circuit_breaker_state` (0=closed, 1=half_open, 2=open), `mcp_circuit_breaker_calls_total{service,result=success|failure|rejected}`, `mcp_circuit_breaker_state_changes_total{service,target_state}`. Рост `rejected` — сервис под breaker'ом; частые переходы в `open` — нестабильный downstream.
 - Сервисы с недоступной спекой перемонтируются в фоне (повтор через 15 с, интервал удваивается до 300 с); смотрите логи `retry_mount`.
 - 503 с `Retry-After` на `/mcp` означает недоступный JWKS; 429 — сработал лимит неудачных попыток auth.
 

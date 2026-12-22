@@ -409,7 +409,7 @@ Redis нужен, когда требуется общий кэш токенов
 | `mcp_circuit_breaker_state_changes_total{service,target_state}` | Переходы состояний breaker'ов |
 | `upload_*`, `upload_circuit_breaker` | Проксирование файлов через `/upload` — см. «Настройка upload endpoint'а» |
 
-На что настроить оповещения: не готовые реплики (`/ready` 503), открытые breaker'ы, всплеск `errors_total`, ненулевые `token_cache_errors_total` и `rate_limit_backend_errors_total`, рост 401 и 429 на `/mcp`.
+На что настроить оповещения: не готовые реплики (`/ready` 503), открытые breaker'ы (`mcp_circuit_breaker_state` = 2), частые переходы в `open` (`mcp_circuit_breaker_state_changes_total`) и рост `rejected` (`mcp_circuit_breaker_calls_total`), всплеск `errors_total`, ненулевые `token_cache_errors_total` и `rate_limit_backend_errors_total`, рост 401 и 429 на `/mcp`.
 
 ## Расшифровка кодов ошибок
 
