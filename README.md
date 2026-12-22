@@ -44,6 +44,7 @@ make check       # ruff, black, mypy --strict, pytest
 | Путь | Назначение |
 | --- | --- |
 | `/mcp` | MCP по Streamable HTTP (stateless, Bearer) |
+| `POST /upload` | Проксирование файлов в сервисы мимо MCP (opt-in: `MCP_UPLOAD_ENABLED`; Bearer + token exchange) |
 | `GET /health` | Liveness: только процесс, 200 |
 | `GET /ready` | Readiness: спека или сервисы, JWKS, breaker'ы, Redis (если используется); 503 при `not_ready` |
 | `GET /metrics` | JSON-метрики: счётчики, задержки, состояние breaker'ов; закрывается `MCP_METRICS_TOKEN` |
@@ -80,6 +81,36 @@ services:
 | 3 | Тег `agent` | Инструмент |
 | 4 | Остальное | Только через `invoke_operation` |
 
+## Upload endpoint
+
+`POST /upload` проксирует файлы в downstream-сервисы, минуя MCP-протокол: multipart/form-data на входе → multipart/form-data вниз. По умолчанию выключен (`MCP_UPLOAD_ENABLED=false`).
+
+Защита та же, что на `/mcp`: Bearer JWT по JWKS IdP, `MCP_REQUIRED_SCOPES`, token exchange (RFC 8693) с audience сервиса и его `scopes_write`. Устойчивость отдельная от MCP-вызовов: бакет rate limit `{service}:upload`, breaker `{service}:upload` (участвует в `/ready`), retry только для PUT и только транспортных ошибок. Ответ пробрасывает статус и тело downstream (обрезка до `MCP_MAX_RESPONSE_CHARS` с пометкой).
+
+Поля запроса (multipart/form-data):
+
+| Поле | Обязательное | Описание |
+| --- | --- | --- |
+| `file` | да | Файл до `MCP_UPLOAD_MAX_BYTES` (дефолт 10485760 = 10 МиБ); больше — 413 |
+| `service` | да | Имя сервиса из `services.yaml`; allowlist — `MCP_UPLOAD_ALLOWED_SERVICES` (пусто = все) |
+| `path` | да | Путь на downstream: начинается с `/`, без `..`, схем URL и управляющих символов |
+| `method` | нет | `POST` (дефолт), `PUT` или `PATCH` |
+
+Переменные окружения: `MCP_UPLOAD_ENABLED`, `MCP_UPLOAD_MAX_BYTES`, `MCP_UPLOAD_ALLOWED_SERVICES` (описания — в таблице настроек ниже). Лимит тела `/upload` не зависит от `MCP_MAX_REQUEST_BYTES`; chunked-тело спулится на диск, а не в память.
+
+Пример запроса:
+
+```bash
+curl -X POST http://localhost:8080/upload \
+  -H "Authorization: Bearer $TOKEN" \
+  -F "file=@report.pdf" \
+  -F "service=docs" \
+  -F "path=/api/documents/upload" \
+  -F "method=POST"
+```
+
+Настройка и мониторинг — в [руководстве администратора](docs/admin-guide.md#настройка-upload-endpointа), диагностика — в [runbook](docs/runbook.md#диагностика-проблем-с-upload).
+
 ## Настройки
 
 Переменные окружения с префиксом `MCP_`; образец — [`.env.example`](.env.example). Параметры хранилищ принимают также имена без префикса (`TOKEN_CACHE_BACKEND`, `RATE_LIMIT_BACKEND`, `REDIS_URL`).
@@ -103,6 +134,9 @@ services:
 | `MCP_HTTP_MAX_KEEPALIVE_CONNECTIONS` | `20` | Сколько простаивающих соединений держать открытыми; не больше `MCP_HTTP_MAX_CONNECTIONS` |
 | `MCP_HTTP_KEEPALIVE_EXPIRY` | `5.0` | Через сколько секунд закрывается простаивающее соединение |
 | `MCP_MAX_REQUEST_BYTES` | `1048576` | Предел тела входящего запроса, при превышении 413 (0 — без предела) |
+| `MCP_UPLOAD_ENABLED` | `false` | Включает `POST /upload` — проксирование файлов в сервисы мимо MCP (Bearer JWT + token exchange, как на `/mcp`) |
+| `MCP_UPLOAD_MAX_BYTES` | `10485760` | Максимум байт файла для `/upload`, при превышении 413; лимит тела `/upload` не зависит от `MCP_MAX_REQUEST_BYTES` |
+| `MCP_UPLOAD_ALLOWED_SERVICES` | — | Сервисы, разрешённые для `/upload` (через запятую; пусто = все из `services.yaml`) |
 | `MCP_FORBIDDEN_HEADERS` | — | Дополнительные запрещённые header-параметры (через запятую); встроенный список включает `X-Forwarded-*`, `X-Real-IP`, `Proxy-*`, `Connection`, `X-User-*`, `X-Auth-*` |
 | `MCP_ALLOWED_HOSTS` | — | Разрешённые хосты `base_url`, спек, IdP и JWKS (через запятую) |
 | `MCP_ALLOW_INSECURE_URLS` | `false` | Разрешить http (кроме localhost) |
@@ -176,6 +210,7 @@ CI (`.github/workflows/ci.yml`): ruff, black, mypy strict, тесты, сбор�
 │   ├── token_exchange.py  # RFC 8693 и кэш обменных токенов
 │   ├── downstream.py      # исходящий клиент, ключ вызывающего
 │   ├── executor.py        # выполнение вызовов billing и meta-tools
+│   ├── upload.py          # POST /upload: проксирование файлов мимо MCP
 │   ├── services_server.py # сервер сервиса из OpenAPI-спеки
 │   ├── service_policy.py  # политики сервисов
 │   ├── route_maps.py      # правила публикации эндпоинтов

@@ -31,9 +31,10 @@ class MetricsRegistry:
         # секция → функция-поставщик gauge-значений
         self._gauges: list[tuple[str, Callable[[], dict[str, Any]]]] = []
 
-    def incr(self, name: str, **labels: Any) -> None:
+    def incr(self, name: str, amount: int = 1, **labels: Any) -> None:
+        """Counter += amount (дефолт 1); amount — для сумм вроде upload_bytes_total."""
         key = _label_key(name, labels)
-        self._counters[key] = self._counters.get(key, 0) + 1
+        self._counters[key] = self._counters.get(key, 0) + amount
 
     def observe_latency(self, name: str, seconds: float, **labels: Any) -> None:
         key = _label_key(name, labels)

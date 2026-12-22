@@ -194,10 +194,30 @@ curl -s -o /dev/null -w '%{http_code}\n' localhost:8080/mcp \
 ## /ready: degraded и breaker'ы
 
 - `/ready` отдаёт 503 при пустом кэше JWKS и при открытом breaker сервиса из `MCP_READY_REQUIRED_SERVICES`. Для прочих сервисов ответ 200 с `"degraded": [...]`. Если список пуст, любой открытый breaker даёт 503: при нескольких сервисах задайте список, иначе один сервис выводит из балансировки все поды.
-- На сервис два breaker'а: `<service>` (обмен токена) и `<service>:http` (HTTP-вызов); в `MCP_READY_REQUIRED_SERVICES` указывается имя сервиса.
+- На сервис два breaker'а: `<service>` (обмен токена) и `<service>:http` (HTTP-вызов); при включённом upload добавляется `<service>:upload`. В `MCP_READY_REQUIRED_SERVICES` указывается имя сервиса.
 - HTTP 500 breaker не открывает (только 502/503/504); `MCP_CB_COUNT_500=true` включает счёт 500.
 - Сервисы с недоступной спекой перемонтируются в фоне (повтор через 15 с, интервал удваивается до 300 с); смотрите логи `retry_mount`.
 - 503 с `Retry-After` на `/mcp` означает недоступный JWKS; 429 — сработал лимит неудачных попыток auth.
+
+## Диагностика проблем с upload
+
+Быстрые проверки: `MCP_UPLOAD_ENABLED=true` в окружении pod'а; сервис есть в `services.yaml` и входит в `MCP_UPLOAD_ALLOWED_SERVICES` (если список не пуст); настроены все три `MCP_TOKEN_EXCHANGE_*`. Метрики и логи — в руководстве администратора, раздел «Настройка upload endpoint'а»: `upload_errors_total{error_type}` показывает класс сбоя, строка `upload: …` в логе — размер, IP, статус downstream и задержку.
+
+| Симптом | Причина / что смотреть |
+| --- | --- |
+| `/upload` → 404/405/406 | Эндпоинт выключен (`MCP_UPLOAD_ENABLED=false`, дефолт): запрос уходит в MCP-приложение. Включите флаг и перезапустите шлюз |
+| 401 с валидным токеном | Те же причины, что на `/mcp`: `aud`/`iss`, рассинхрон часов, ротация ключей (см. Troubleshooting ниже) |
+| 403 | У токена нет ни одного из `MCP_REQUIRED_SCOPES` |
+| 400 «Неизвестный сервис» | Опечатка в `service`, сервиса нет в `services.yaml` или он не входит в `MCP_UPLOAD_ALLOWED_SERVICES`; ответ перечисляет доступные сервисы |
+| 400 на `path` | Путь не начинается с `/`, содержит `..`, `//`, схему URL, `\` или управляющие символы |
+| 413 до вызова сервиса | Файл больше `MCP_UPLOAD_MAX_BYTES` либо тело больше лимита + запаса на multipart-обвязку и поля формы. Проверьте размер файла и лимит |
+| 429 с `Retry-After` | Исчерпан бакет `{service}:upload` (лимит политики или `MCP_RATE_LIMIT_RPM`) либо лимит неудачных проверок токена по IP |
+| 500 «token exchange не настроен» | Auth включён, но заданы не все `MCP_TOKEN_EXCHANGE_URL/CLIENT_ID/CLIENT_SECRET` |
+| 502 после обмена | IdP отклонил обмен (`invalid_grant` — истёк subject-токен, `invalid_target` — audience не зарегистрирована) либо downstream недоступен (DNS, NetworkPolicy, TLS) |
+| 503 с `Retry-After` | Открыт breaker `{service}:upload` (downstream не восстанавливается), недоступен JWKS или backend лимитера при `fail_closed` |
+| 504 | Downstream не ответил за `timeout` политики; для больших файлов увеличьте таймаут политики |
+| `/ready` → 503 с именем `{service}:upload` | Открыт upload-breaker: проверьте доступность downstream; восстановление — half_open probe через `cb_recovery_seconds` |
+| Файл дошёл пустым или повреждённым | Downstream должен принимать multipart с полем `file`; шлюз пересобирает multipart (свой boundary), имя файла санитизируется. Проверьте контракт приёма на стороне сервиса |
 
 ## Troubleshooting
 

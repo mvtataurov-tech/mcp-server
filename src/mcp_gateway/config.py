@@ -166,6 +166,14 @@ class Settings(BaseSettings):
     forbidden_headers: Annotated[list[str], NoDecode] = []
     # FIX(audit6-3): максимум байт тела входящего запроса (0 — без лимита).
     max_request_bytes: int = 1_048_576
+    # POST /upload: opt-in (MCP_UPLOAD_ENABLED=true); дефолт false — роутер
+    # не подключается к приложению вовсе.
+    upload_enabled: bool = False
+    # POST /upload: максимум байт файла (MCP_UPLOAD_MAX_BYTES); при превышении — 413.
+    upload_max_bytes: int = Field(10_485_760, ge=1)
+    # POST /upload: allowlist имён сервисов из services.yaml, которым разрешён
+    # upload (MCP_UPLOAD_ALLOWED_SERVICES="a,b"); пусто = все сервисы политик.
+    upload_allowed_services: Annotated[list[str], NoDecode] = []
     # FIX: явное подтверждение dev-mode. auth_enabled=true без JWKS-URL раньше
     # тихо отключало Bearer-защиту (только warning в лог); теперь требует
     # явного MCP_DEV_MODE=true — иначе fail fast на старте (_validate_auth_jwks).
@@ -273,6 +281,14 @@ class Settings(BaseSettings):
         """``MCP_READY_REQUIRED_SERVICES="a,b"`` → ``["a", "b"]``."""
         if isinstance(value, str):
             return [h.strip() for h in value.split(",") if h.strip()]
+        return value
+
+    @field_validator("upload_allowed_services", mode="before")
+    @classmethod
+    def _split_upload_allowed(cls, value: object) -> object:
+        """``MCP_UPLOAD_ALLOWED_SERVICES="a,b"`` → ``["a", "b"]``."""
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
         return value
 
     @field_validator("forbidden_headers", mode="before")

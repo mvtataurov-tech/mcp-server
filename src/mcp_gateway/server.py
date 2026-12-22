@@ -45,7 +45,8 @@ import hmac
 import ipaddress
 import logging
 import signal
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
+import tempfile
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, suppress
 from typing import Any, TypeVar
@@ -53,7 +54,7 @@ from urllib.parse import urlparse
 
 import httpx
 import uvicorn
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastmcp import FastMCP
 from fastmcp.server.auth import AuthProvider
 from fastmcp.server.http import StarletteWithLifespan, create_streamable_http_app
@@ -93,6 +94,7 @@ from .token_exchange import (
     TokenExchangeClient,
     make_client_authenticator,
 )
+from .upload import UPLOAD_BODY_OVERHEAD_BYTES, create_upload_router
 
 logger = logging.getLogger(__name__)
 
@@ -193,6 +195,12 @@ def _validate_startup_config(
     unknown = [name for name in settings.ready_required_services if name not in known]
     if unknown:
         logger.warning("MCP_READY_REQUIRED_SERVICES: неизвестные сервисы %s", unknown)
+    # Опечатка в upload-allowlist молча отключала бы upload для сервиса.
+    if settings.upload_enabled and settings.upload_allowed_services:
+        policy_names = {policy.name for policy in policies}
+        unknown_upload = [n for n in settings.upload_allowed_services if n not in policy_names]
+        if unknown_upload:
+            logger.warning("MCP_UPLOAD_ALLOWED_SERVICES: неизвестные сервисы %s", unknown_upload)
     # FIX(audit3-3): без списка критичных сервисов отказ любого из них выводит под из
     # балансировки; при нескольких сервисах это стоит задать явно.
     if len(policies) > 1 and not settings.ready_required_services:
@@ -324,21 +332,40 @@ def _extract_client_ip(request: Request, settings: Settings) -> str | None:
     return peer
 
 
+# Chunked-тело до 1 МБ живёт в памяти spool'а, больше — на диске (FIX(upload)).
+_SPOOL_MAX_SIZE = 1_048_576
+# Chunk-размер replay'а спуленного тела приложению.
+_REPLAY_CHUNK_BYTES = 64 * 1024
+
+
 class _MaxBodyMiddleware:
     """Лимит размера тела входящего запроса (чистый ASGI, FIX(audit6-3)).
 
     Проверяет ``Content-Length`` и считает байты при потоковом чтении (chunked);
     при превышении отвечает 413, не дочитывая тело. ``max_bytes <= 0`` — без лимита.
+
+    FIX(upload): ``path_max_bytes`` — per-path лимиты (точное совпадение пути):
+    /upload получает MCP_UPLOAD_MAX_BYTES + запас на multipart-обвязку, остальные
+    роуты сохраняют глобальный лимит. Chunked-тело спулится в SpooledTemporaryFile
+    (>1 МБ — на диск): 10-МБ загрузка без Content-Length не буферизуется в RAM;
+    семантика FIX(audit8-1) сохранена (избыточный хвост → 413 без вызова приложения).
     """
 
-    def __init__(self, app: Any, max_bytes: int) -> None:
+    def __init__(
+        self, app: Any, max_bytes: int, path_max_bytes: Mapping[str, int] | None = None
+    ) -> None:
         self.app = app
         self._max = max_bytes
+        self._path_max = dict(path_max_bytes or {})
 
     async def __call__(
         self, scope: dict[str, Any], receive: Callable[..., Any], send: Callable[..., Any]
     ) -> None:
-        if scope["type"] != "http" or self._max <= 0:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        max_bytes = self._path_max.get(scope.get("path", ""), self._max)
+        if max_bytes <= 0:
             await self.app(scope, receive, send)
             return
         declared = Headers(scope=scope).get("content-length")
@@ -346,7 +373,7 @@ class _MaxBodyMiddleware:
             declared is not None
             and declared.isascii()
             and declared.isdigit()
-            and int(declared) > self._max
+            and int(declared) > max_bytes
         ):
             await self._reject(send)
             return
@@ -354,34 +381,38 @@ class _MaxBodyMiddleware:
             # FIX(audit8-1): тело без Content-Length (chunked) читаем целиком до лимита и
             # только потом отдаём приложению. Иначе валидный префикс, за которым идёт
             # избыточный хвост, исполнялся бы (tool-вызов), а клиент получал 413.
-            buffered: list[bytes] = []
-            total = 0
-            while True:
-                message = await receive()
-                if message["type"] != "http.request":
-                    # disconnect до конца тела: приложению нечего исполнять.
-                    return
-                chunk = message.get("body", b"")
-                total += len(chunk)
-                if total > self._max:
-                    logger.warning(
-                        "Тело запроса превысило лимит (%d байт); запрос отклонён", self._max
-                    )
-                    await self._reject(send)
-                    return
-                buffered.append(chunk)
-                if not message.get("more_body", False):
-                    break
-            replayed = False
+            with tempfile.SpooledTemporaryFile(max_size=_SPOOL_MAX_SIZE) as spool:
+                total = 0
+                while True:
+                    message = await receive()
+                    if message["type"] != "http.request":
+                        # disconnect до конца тела: приложению нечего исполнять.
+                        return
+                    chunk = message.get("body", b"")
+                    total += len(chunk)
+                    if total > max_bytes:
+                        logger.warning(
+                            "Тело запроса превысило лимит (%d байт); запрос отклонён", max_bytes
+                        )
+                        await self._reject(send)
+                        return
+                    spool.write(chunk)
+                    if not message.get("more_body", False):
+                        break
+                spool.seek(0)
+                remaining = total
+                exhausted = False
 
-            async def _replay() -> Any:
-                nonlocal replayed
-                if not replayed:
-                    replayed = True
-                    return {"type": "http.request", "body": b"".join(buffered), "more_body": False}
-                return await receive()
+                async def _replay() -> Any:
+                    nonlocal remaining, exhausted
+                    if exhausted:
+                        return await receive()
+                    data = spool.read(min(_REPLAY_CHUNK_BYTES, remaining)) if remaining else b""
+                    remaining -= len(data)
+                    exhausted = remaining <= 0
+                    return {"type": "http.request", "body": data, "more_body": not exhausted}
 
-            await self.app(scope, _replay, send)
+                await self.app(scope, _replay, send)
             return
         received = 0
         exceeded = False
@@ -394,7 +425,7 @@ class _MaxBodyMiddleware:
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
-                if received > self._max:
+                if received > max_bytes:
                     # Исключение из receive приложение превращает в 400/500, а disconnect
                     # даёт трассировку в слое mcp: отдаём пустой конец тела, ответ 413
                     # подставляем в _send.
@@ -788,6 +819,10 @@ def create_app(
 
     # Readiness: достаточно legacy-спеки ИЛИ смонтированных сервисов.
     policies: list[ServicePolicy] = []
+    # POST /upload: собирается в _build_default_server при MCP_UPLOAD_ENABLED=true
+    # (нужны policies/auth_provider); None — выключен или внешний server=,
+    # роут не регистрируется.
+    upload_router: APIRouter | None = None
     registry = MetricsRegistry()
     jwks_probe: Callable[[], Awaitable[None]] | None = None
     # FIX(S3): реестр circuit breaker'ов процесса — создаётся до сборки сервера,
@@ -822,7 +857,7 @@ def create_app(
             сервера — корутина; policies/jwks_probe/spec обновляются через
             nonlocal и возвращаются наружу вместе с сервером.
             """
-            nonlocal policies, jwks_probe, spec
+            nonlocal policies, jwks_probe, spec, upload_router
 
             policies = load_service_policies(settings.services_config_path)
             token_exchange = _build_token_exchange(settings, registry)
@@ -836,6 +871,7 @@ def create_app(
             rate_limiter: RateLimiter | None = None
             rl_backend: Any = None
             limiter_factory: Callable[[ServicePolicy], Any] | None = None
+            upload_limiter_factory: Callable[[ServicePolicy], RateLimiter | None] | None = None
             if settings.rate_limit_backend != "off":
                 rl_backend = build_rate_limiter_backend(settings)
                 rate_limiter = RateLimiter(
@@ -857,6 +893,21 @@ def create_app(
                         limit=policy.rate_limit_per_minute or settings.rate_limit_rpm,
                         window_seconds=float(settings.rate_limit_window),
                         namespace=policy.name,
+                        backend=rl_backend,
+                        on_error=settings.rate_limit_on_error,
+                        metrics=registry,
+                    )
+
+                def upload_limiter_factory(policy: ServicePolicy) -> RateLimiter:
+                    """Лимитер POST /upload: бакет {service}:upload, backend общий.
+
+                    Upload'ы не делят квоту с обычными MCP-вызовами сервиса;
+                    лимит — override политики или глобальный MCP_RATE_LIMIT_RPM.
+                    """
+                    return RateLimiter(
+                        limit=policy.rate_limit_per_minute or settings.rate_limit_rpm,
+                        window_seconds=float(settings.rate_limit_window),
+                        namespace=f"{policy.name}:upload",
                         backend=rl_backend,
                         on_error=settings.rate_limit_on_error,
                         metrics=registry,
@@ -890,6 +941,26 @@ def create_app(
                 # Шаг 7: readiness проверяет доступность JWKS IdP; результат
                 # кэшируется на checks_cache_ttl секунд внутри роутера.
                 jwks_probe = _make_jwks_probe(settings.oidc_jwks_url)
+
+            # POST /upload — opt-in (MCP_UPLOAD_ENABLED, дефолт false): роутер
+            # не собирается и не подключается вовсе. Зависимости общие с /mcp:
+            # auth_provider (JWKS-кэш и лимит неудач по IP), TokenExchangeClient
+            # (кэш обменных токенов), backend лимитов (бакеты {service}:upload),
+            # реестр breaker'ов /ready и метрик. Allowlist сервисов —
+            # MCP_UPLOAD_ALLOWED_SERVICES (пусто = все политики).
+            if settings.upload_enabled:
+                allowed = set(settings.upload_allowed_services)
+                upload_policies = [p for p in policies if not allowed or p.name in allowed]
+                upload_router = create_upload_router(
+                    settings,
+                    upload_policies,
+                    auth_provider=auth_provider,
+                    token_exchange=token_exchange,
+                    rate_limiter_factory=upload_limiter_factory,
+                    breaker_registry=cb_registry,
+                    metrics=registry,
+                    cleanup=cleanup,
+                )
 
             if spec is None:
                 try:
@@ -970,7 +1041,17 @@ def create_app(
     # (BaseHTTPMiddleware запускает приложение в отдельной задаче, буферизует
     # стримы и добавляет накладные расходы на каждый запрос, в т.ч. SSE).
     app.add_middleware(_ClientIPMiddleware, settings=settings)
-    app.add_middleware(_MaxBodyMiddleware, max_bytes=settings.max_request_bytes)  # FIX(audit6-3)
+    # FIX(audit6-3) + FIX(upload): /upload — отдельный лимит тела (файл +
+    # multipart-обвязка), остальные роуты сохраняют MCP_MAX_REQUEST_BYTES.
+    app.add_middleware(
+        _MaxBodyMiddleware,
+        max_bytes=settings.max_request_bytes,
+        path_max_bytes=(
+            {"/upload": settings.upload_max_bytes + UPLOAD_BODY_OVERHEAD_BYTES}
+            if settings.upload_enabled
+            else None
+        ),
+    )
 
     # FIX(N8): services_ready по факту монтирования, а не наличия YAML-политик.
     # Политики есть, но все спеки битые → mounted=0 → not_ready. Для внешнего
@@ -1018,6 +1099,11 @@ def create_app(
                     headers={"WWW-Authenticate": "Bearer"},
                 )
         return registry.snapshot()
+
+    # POST /upload — до mount'а: Starlette матчит роуты по порядку, иначе
+    # запрос ушёл бы в MCP-приложение (как /health, /ready, /metrics выше).
+    if upload_router is not None:
+        app.include_router(upload_router)
 
     app.mount("/", mcp_app)
     return app

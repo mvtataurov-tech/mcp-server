@@ -8,9 +8,10 @@
 2. [Деплой в Kubernetes](#деплой-в-kubernetes)
 3. [Параметры запуска](#параметры-запуска)
 4. [Импорт спецификации API](#импорт-спецификации-api)
-5. [Мониторинг](#мониторинг)
-6. [Расшифровка кодов ошибок](#расшифровка-кодов-ошибок)
-7. [Обновление и откат](#обновление-и-откат)
+5. [Настройка upload endpoint'а](#настройка-upload-endpointа)
+6. [Мониторинг](#мониторинг)
+7. [Расшифровка кодов ошибок](#расшифровка-кодов-ошибок)
+8. [Обновление и откат](#обновление-и-откат)
 
 ## Подготовка
 
@@ -200,7 +201,10 @@ Redis нужен, когда требуется общий кэш токенов
 | `MCP_HTTP_MAX_CONNECTIONS` | `100` | Предел одновременных соединений httpx-клиента (на сервис и на IdP) | Пропускная способность при параллельных вызовах; при нехватке запросы ждут и падают с `PoolTimeout`. При сотнях параллельных вызовов агентов увеличьте |
 | `MCP_HTTP_MAX_KEEPALIVE_CONNECTIONS` | `20` | Сколько простаивающих соединений держать открытыми; не больше `MCP_HTTP_MAX_CONNECTIONS` | Повторное использование соединений (экономия TLS-рукопожатий) |
 | `MCP_HTTP_KEEPALIVE_EXPIRY` | `5.0` | Через сколько секунд закрывается простаивающее соединение | Время жизни простаивающего соединения в пуле |
-| `MCP_MAX_REQUEST_BYTES` | `1048576` | Предел тела входящего запроса, при превышении 413 (0 — без предела) | Защита от слишком больших запросов к `/mcp` |
+| `MCP_MAX_REQUEST_BYTES` | `1048576` | Предел тела входящего запроса, при превышении 413 (0 — без предела) | Защита от слишком больших запросов к `/mcp`; на `/upload` не действует (у него отдельный лимит) |
+| `MCP_UPLOAD_ENABLED` | `false` | Включает `POST /upload` — проксирование файлов в сервисы мимо MCP | По умолчанию эндпоинт выключен: роут, его breaker'ы и лимиты не создаются. Аутентификация та же, что на `/mcp` (Bearer JWT + token exchange) |
+| `MCP_UPLOAD_MAX_BYTES` | `10485760` | Максимум байт файла для `/upload`, при превышении 413 | Лимит тела `/upload` в middleware = это значение + запас на multipart-обвязку; chunked-тело спулится на диск, а не в память |
+| `MCP_UPLOAD_ALLOWED_SERVICES` | — | Сервисы, разрешённые для `/upload` (через запятую; пусто = все) | Ограничивает, в какие сервисы из `services.yaml` можно слать файлы; опечатка в имени логируется на старте |
 | `MCP_FORBIDDEN_HEADERS` | — | Дополнительные запрещённые header-параметры (через запятую); встроенный список включает `X-Forwarded-*`, `X-Real-IP`, `Proxy-*`, `Connection`, `X-User-*`, `X-Auth-*` | Какие заголовки вызывающий не может подставить через параметры спеки (защита от подмены служебных заголовков) |
 | `MCP_ALLOWED_HOSTS` | — | Разрешённые хосты `base_url`, спек, IdP и JWKS (через запятую) | Список хостов, к которым шлюзу разрешено ходить; защита от SSRF через подставленные URL |
 | `MCP_ALLOW_INSECURE_URLS` | `false` | Разрешить http (кроме localhost) | Проверку https для адресов IdP, JWKS, спек и сервисов; включайте только в тестовой среде |
@@ -331,6 +335,56 @@ Redis нужен, когда требуется общий кэш токенов
 | `не входит в MCP_ALLOWED_HOSTS` | Хост `spec_url`, `base_url`, IdP или JWKS не в списке разрешённых |
 | Ни одного инструмента у сервиса | В спеке нет тега `agent`, либо пути попали под исключения (`internal`/`admin`/`health`, `DELETE`) |
 
+## Настройка upload endpoint'а
+
+`POST /upload` проксирует файлы в сервисы мимо MCP-протокола (multipart/form-data, поля `file`, `service`, `path`, опционально `method` — POST/PUT/PATCH). По умолчанию выключен. Защита та же, что на `/mcp`: Bearer JWT по JWKS, `MCP_REQUIRED_SCOPES`, token exchange с audience сервиса и `scopes_write`. Ответ пробрасывает статус и тело downstream.
+
+### Включение
+
+1. Задайте `MCP_UPLOAD_ENABLED=true` (ConfigMap или Helm values).
+2. Убедитесь, что настроены auth (`MCP_OIDC_JWKS_URL`, `MCP_OIDC_ISSUER_URL`) и token exchange (все три `MCP_TOKEN_EXCHANGE_*`). При включённом auth без настроенного обмена загрузка отклоняется с 500.
+3. При необходимости ограничьте список сервисов: `MCP_UPLOAD_ALLOWED_SERVICES=docs,crm` (пусто = все сервисы из `services.yaml`). Опечатка в имени логируется предупреждением на старте.
+4. Подберите лимит размера файла: `MCP_UPLOAD_MAX_BYTES` (дефолт 10485760 = 10 МиБ). Лимит тела `/upload` в middleware = это значение + запас на multipart-обвязку; `MCP_MAX_REQUEST_BYTES` на `/upload` не действует. Chunked-тело спулится на диск, а не в память.
+5. Перезапустите шлюз и проверьте загрузку:
+
+   ```bash
+   curl -X POST https://gateway.example/upload \
+     -H "Authorization: Bearer $TOKEN" \
+     -F "file=@report.pdf" \
+     -F "service=docs" \
+     -F "path=/api/documents/upload"
+   ```
+
+### Как добавить upload для нового сервиса
+
+Отдельной настройки upload не требуется — используются те же политики, что для MCP-инструментов:
+
+1. Добавьте сервис в `services.yaml` (см. «Добавить сервис»): обязательны `name`, `base_url`, `audience`; для upload важны `scopes_write` — обмен всегда идёт с write-scopes политики.
+2. Зарегистрируйте audience и scopes в IdP, разрешите клиенту шлюза обмен.
+3. Если `MCP_UPLOAD_ALLOWED_SERVICES` не пуст, добавьте туда имя сервиса.
+4. Downstream должен принимать multipart/form-data с полем `file` по пути, который передаёт вызывающий. Шлюз пересобирает multipart (свой boundary, имя файла санитизируется) и добавляет заголовки: `Authorization` (обменный токен), `X-Request-ID`, `X-Tenant-ID` (из claim `tenant_id` токена), `X-API-Version` (из политики).
+5. Обновите ConfigMap и перезапустите шлюз.
+
+Лимиты и breaker настраиваются теми же полями политики (`rate_limit_per_minute`, `cb_failure_threshold`, `cb_recovery_seconds`, `timeout`), но применяются отдельно от MCP-вызовов: бакет `{service}:upload`, breaker `{service}:upload`. Retry — только PUT и только транспортные ошибки (POST/PATCH и ответы 5xx не повторяются: файл уже мог быть обработан).
+
+### Мониторинг upload
+
+Метрики (`GET /metrics`):
+
+| Метрика | Смысл |
+| --- | --- |
+| `upload_requests_total{service,status}` | Загрузки по итоговому HTTP-статусу |
+| `upload_errors_total{service,error_type}` | Ошибки по типу: `validation`, `unauthenticated`, `forbidden`, `too_large`, `rate_limited`, `exchange_not_configured`, `upstream_error`, `unavailable`, `timeout`, `downstream_4xx`, `downstream_5xx` |
+| `upload_latency_seconds{service}` | Задержка загрузки: count/sum/max |
+| `upload_bytes_total{service}` | Суммарный размер проксированных файлов |
+| `upload_circuit_breaker` | Состояние upload-breaker'ов: `closed`, `half_open`, `open` |
+
+Открытый breaker `{service}:upload` влияет на `/ready` так же, как MCP-breaker'ы (с учётом `MCP_READY_REQUIRED_SERVICES`).
+
+Логи (logger `mcp_gateway.upload`, уровень INFO): одна строка на загрузку — `upload: service=… method=… path=… bytes=… caller=… ip=… downstream_status=… latency=…`. Сбои — WARNING: отказ обмена, недоступность IdP, таймаут/недоступность downstream. Содержимое файлов и токены не логируются.
+
+Оповещения стоит настроить на всплеск `upload_errors_total`, открытые upload-breaker'ы и рост долей `rate_limited` и `too_large`.
+
 ## Мониторинг
 
 | Эндпоинт | Назначение |
@@ -348,6 +402,7 @@ Redis нужен, когда требуется общий кэш токенов
 | `token_cache_errors_total` | Сбои кэша токенов (обмен продолжается напрямую) |
 | `rate_limit_backend_errors_total` | Сбои backend'а лимитера |
 | `circuit_breaker` | Состояние breaker'ов: `closed`, `half_open`, `open` |
+| `upload_*`, `upload_circuit_breaker` | Проксирование файлов через `/upload` — см. «Настройка upload endpoint'а» |
 
 На что настроить оповещения: не готовые реплики (`/ready` 503), открытые breaker'ы, всплеск `errors_total`, ненулевые `token_cache_errors_total` и `rate_limit_backend_errors_total`, рост 401 и 429 на `/mcp`.
 
