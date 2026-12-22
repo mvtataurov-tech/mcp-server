@@ -13,6 +13,11 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    env:
+      # Детерминированный Python: uv sync/run иначе может выбрать системный
+      # Python runner'а (3.12), где регрессия CPython asyncio.Server.wait_closed
+      # вешает тестовые серверы (gh-104344; исправлено в 3.13).
+      UV_PYTHON: "3.11"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
@@ -43,6 +48,7 @@ jobs:
           {
             echo "## Tests output (exit=$code, tail)"
             echo '```'
+            uv run python -V
             tail -n 120 pytest-output.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

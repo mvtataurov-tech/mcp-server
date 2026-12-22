@@ -720,6 +720,11 @@ async def test_n11_two_arg_auth(caplog: pytest.LogCaptureFixture) -> None:
                 await writer.drain()
         except (ConnectionError, OSError, asyncio.IncompleteReadError):
             pass
+        finally:
+            # Python 3.12: Server.wait_closed() ждёт закрытия ВСЕХ клиентских
+            # транспортов — без server-side close handler оставляет соединение
+            # полуоткрытым, и wait_closed зависает (регрессия CPython gh-104344).
+            writer.close()
 
     srv = await asyncio.start_server(handle, "127.0.0.1", 0)
     assert srv.sockets

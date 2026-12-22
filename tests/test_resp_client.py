@@ -519,13 +519,17 @@ async def test_cancellation_drops_connection_and_reconnects() -> None:
     async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         nonlocal connections
         connections += 1
-        if connections == 1:
-            await asyncio.sleep(2.0)  # первая попытка будет отменена
+        try:
+            if connections == 1:
+                await asyncio.sleep(2.0)  # первая попытка будет отменена
+                return
+            await reader.readexactly(len(encode_command("PING")))
+            writer.write(b"+PONG\r\n")
+            await writer.drain()
+        finally:
+            # Python 3.12: wait_closed() ждёт закрытия всех клиентских
+            # транспортов — закрываем server-side writer (gh-104344).
             writer.close()
-            return
-        await reader.readexactly(len(encode_command("PING")))
-        writer.write(b"+PONG\r\n")
-        await writer.drain()
 
     srv = await asyncio.start_server(handler, "127.0.0.1", 0)
     assert srv.sockets
