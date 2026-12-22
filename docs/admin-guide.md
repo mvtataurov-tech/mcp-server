@@ -245,6 +245,8 @@ Redis нужен, когда требуется общий кэш токенов
 | **Устойчивость и Redis** | | | |
 | `MCP_CIRCUIT_BREAKER_BACKEND` | `local` | Только `local` | Где хранится состояние circuit breaker'ов (на каждом pod'е отдельно) |
 | `MCP_CB_COUNT_500` | `false` | Считать отказом также HTTP 500 (по умолчанию только 502, 503, 504) | Какие ответы сервиса приближают открытие breaker'а |
+| `MCP_CB_WINDOW_SECONDS` | `60` | Скользящее окно circuit breaker'а: период оценки процента ошибок, с | Breaker открывается по доле отказов в окне, а не по ошибкам подряд: пачка глюков при живом сервисе не открывает его |
+| `MCP_CB_FAILURE_RATE_THRESHOLD` | `0.5` | Доля отказов в окне для открытия breaker'а (0..1] | Минимальный объём вызовов в окне до оценки — `cb_failure_threshold` политики сервиса |
 | `MCP_REDIS_URL` | — | Нужен только при `redis`-backend'ах; `rediss://` включает TLS | Адрес Redis для общего кэша токенов и общего лимита; в Redis лежат обменные токены, поэтому используйте `rediss://` и ACL |
 
 ## Импорт спецификации API
@@ -289,7 +291,7 @@ Redis нужен, когда требуется общий кэш токенов
        timeout: 15.0                       # секунд
        max_retries: 2
        rate_limit_per_minute: 200          # необязательно: иначе MCP_RATE_LIMIT_RPM
-       cb_failure_threshold: 5
+       cb_failure_threshold: 5             # мин. объём вызовов в окне breaker'а до оценки % ошибок
        cb_recovery_seconds: 60.0
        expose_destructive: false           # true открывает DELETE с тегом agent
    ```
@@ -402,6 +404,9 @@ Redis нужен, когда требуется общий кэш токенов
 | `token_cache_errors_total` | Сбои кэша токенов (обмен продолжается напрямую) |
 | `rate_limit_backend_errors_total` | Сбои backend'а лимитера |
 | `circuit_breaker` | Состояние breaker'ов: `closed`, `half_open`, `open` |
+| `mcp_circuit_breaker_state` | Числовой gauge состояний: 0=closed, 1=half_open, 2=open |
+| `mcp_circuit_breaker_calls_total{service,result}` | Вызовы под breaker'ом: `success`, `failure`, `rejected` |
+| `mcp_circuit_breaker_state_changes_total{service,target_state}` | Переходы состояний breaker'ов |
 | `upload_*`, `upload_circuit_breaker` | Проксирование файлов через `/upload` — см. «Настройка upload endpoint'а» |
 
 На что настроить оповещения: не готовые реплики (`/ready` 503), открытые breaker'ы, всплеск `errors_total`, ненулевые `token_cache_errors_total` и `rate_limit_backend_errors_total`, рост 401 и 429 на `/mcp`.

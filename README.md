@@ -177,6 +177,8 @@ curl -X POST http://localhost:8080/upload \
 | **Устойчивость и Redis** | | |
 | `MCP_CIRCUIT_BREAKER_BACKEND` | `local` | Только `local` |
 | `MCP_CB_COUNT_500` | `false` | Считать отказом также HTTP 500 (по умолчанию только 502, 503, 504) |
+| `MCP_CB_WINDOW_SECONDS` | `60` | Скользящее окно circuit breaker'а: период оценки процента ошибок, с |
+| `MCP_CB_FAILURE_RATE_THRESHOLD` | `0.5` | Доля отказов в окне для открытия breaker'а (0..1]; минимальный объём вызовов — `cb_failure_threshold` политики |
 | `MCP_REDIS_URL` | — | Нужен только при `redis`-backend'ах; `rediss://` включает TLS |
 
 Если спека не загрузилась, сервер стартует только с meta-tools, а `/ready` возвращает 503.

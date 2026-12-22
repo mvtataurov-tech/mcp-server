@@ -51,6 +51,8 @@ class ServicePolicy:
     scopes_write: tuple[str, ...] = ("write",)
     timeout: float = 30.0
     max_retries: int = 2
+    # FIX(sliding-window): минимальный объём вызовов в скользящем окне breaker'а
+    # до оценки процента ошибок (legacy-имя «порог ошибок подряд» сохранено).
     cb_failure_threshold: int = 5
     cb_recovery_seconds: float = 30.0
     # Destructive-операции (DELETE с тегом agent) не публикуются как tools,

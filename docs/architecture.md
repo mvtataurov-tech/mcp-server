@@ -74,7 +74,7 @@ mcp-gateway — MCP-сервер (Streamable HTTP, `/mcp`), который пр�
 | 11 | Исходящий клиент | `downstream.py`, `executor.py` | Hook на каждый исходящий запрос: определяет вызывающего, проверяет scopes, вызывает 12–14, подставляет токен сервиса, ограничивает размер ответа |
 | 12 | Rate limiter | `ratelimit.py`, `backends.py` | Лимит запросов вниз на вызывающего и сервис. Backend: `off`, `local` (token bucket на pod), `redis` (fixed window, Lua EVAL) |
 | 13 | Token exchange и кэш | `token_exchange.py`, `backends.py` | Обмен входящего токена на токен сервиса (RFC 8693); один обмен на одинаковые параллельные запросы; кэш `none`/`memory`/`redis` |
-| 14 | Circuit breaker и retry | `resilience.py` | Breaker'ы на сервис: обмен токена и HTTP-вызов; при включённом upload — ещё `{service}:upload`. Повтор только для транспортных ошибок и идемпотентных методов (для upload — только PUT); реестр для `/ready` |
+| 14 | Circuit breaker и retry | `resilience.py` | Breaker'ы на сервис: обмен токена и HTTP-вызов; при включённом upload — ещё `{service}:upload`. Открытие — по доле отказов в скользящем окне (`MCP_CB_WINDOW_SECONDS` / `MCP_CB_FAILURE_RATE_THRESHOLD`, минимальный объём — `cb_failure_threshold`). Повтор только для транспортных ошибок и идемпотентных методов (для upload — только PUT); реестр для `/ready` |
 | 15 | RESP-клиент | `resp_client.py` | Собственный минимальный async-клиент Redis (RESP2). Нужен только при `backend=redis` |
 | 16 | IdP | внешняя система | Выдаёт токены, публикует JWKS, выполняет token exchange |
 | 17 | Downstream-сервисы | внешние системы | Внутренние API. Проверяют токен своей audience |

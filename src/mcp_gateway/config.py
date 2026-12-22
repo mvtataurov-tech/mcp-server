@@ -161,6 +161,14 @@ class Settings(BaseSettings):
     # FIX(bug-2.2): считать отказом breaker'а и HTTP 429 (opt-in, по аналогии с
     # cb_count_500). Прочие 4xx (400/401/403/404…) не открывают breaker никогда.
     cb_count_429: bool = False
+    # FIX(sliding-window): time-based скользящее окно circuit breaker'а.
+    # MCP_CB_WINDOW_SECONDS — длина окна оценки процента ошибок;
+    # MCP_CB_FAILURE_RATE_THRESHOLD — доля отказов в окне для открытия (0..1].
+    # Обратная совместимость: per-policy cb_failure_threshold (бывший порог
+    # «N ошибок подряд») теперь минимальный объём вызовов в окне до оценки
+    # процента — см. CircuitBreaker в resilience.py.
+    cb_window_seconds: int = Field(60, ge=1)
+    cb_failure_rate_threshold: float = Field(0.5, gt=0.0, le=1.0)
     # FIX(audit2-8): явный base_url legacy-сервиса (приоритетнее servers[0] спеки)
     # и allowlist хостов (пусто — без ограничений).
     legacy_base_url: str | None = None

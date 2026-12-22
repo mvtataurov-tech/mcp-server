@@ -321,7 +321,7 @@ services:
     max_retries: 2                        # Повторы при транспортных ошибках и 5xx
 
     rate_limit_per_minute: 200            # Переопределение глобального MCP_RATE_LIMIT_RPM
-    cb_failure_threshold: 5               # Ошибок подряд до открытия circuit breaker
+    cb_failure_threshold: 5               # Мин. объём вызовов в окне breaker'а до оценки % ошибок
     cb_recovery_seconds: 60.0             # Время до half_open probe
 
     expose_destructive: false             # true → DELETE с тегом agent станет инструментом
@@ -336,7 +336,7 @@ services:
 | `audience` | audience обменного токена. Должен быть зарегистрирован в IdP. |
 | `scopes_read` / `scopes_write` | Scopes, которые шлюз запросит у IdP при token exchange. |
 | `expose_destructive` | Разрешает публикацию `DELETE`-операций как прямых инструментов. |
-| `cb_failure_threshold` | Порог срабатывания circuit breaker. При превышении `/ready` отдаст 503. |
+| `cb_failure_threshold` | Минимальный объём вызовов в скользящем окне breaker'а до оценки процента ошибок (окно и порог доли — `MCP_CB_WINDOW_SECONDS` / `MCP_CB_FAILURE_RATE_THRESHOLD`). Открытый breaker критичного сервиса даёт 503 на `/ready`. |
 
 ---
 

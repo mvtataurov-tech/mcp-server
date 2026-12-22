@@ -14,7 +14,7 @@ services:
     timeout: 20.0
     max_retries: 2
     rate_limit_per_minute: 120             # override MCP_RATE_LIMIT_RPM
-    cb_failure_threshold: 5
+    cb_failure_threshold: 5                # мин. объём вызовов в окне breaker'а до оценки % ошибок
     cb_recovery_seconds: 60.0
     expose_destructive: false              # DELETE не публикуется как tool
 
@@ -28,6 +28,6 @@ services:
     timeout: 15.0
     max_retries: 2
     rate_limit_per_minute: 200
-    cb_failure_threshold: 5
+    cb_failure_threshold: 5                # мин. объём вызовов в окне breaker'а до оценки % ошибок
     cb_recovery_seconds: 60.0
     expose_destructive: false

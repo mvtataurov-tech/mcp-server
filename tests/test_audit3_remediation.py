@@ -111,7 +111,9 @@ async def test_http_500_does_not_open_breaker_but_503_does() -> None:
             assert (await client.get("/x")).status_code == 500
         assert breaker.state == "closed"
         route.mock(return_value=httpx.Response(503))
-        for _ in range(2):
+        # FIX(sliding-window): 500 учитываются в окне как успехи (сервис ответил);
+        # после 5 успехов нужно 5 отказов, чтобы доля 503 достигла 50% (5/10).
+        for _ in range(5):
             await client.get("/x")
         assert breaker.state == "open"
         with pytest.raises(CircuitOpenError):

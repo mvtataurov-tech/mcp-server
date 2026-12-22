@@ -832,7 +832,11 @@ def create_app(
     # пробрасывается в create_server (регистрация legacy/per-service/billing
     # breaker'ов) и в health-router (/ready → 503 при любом open-breaker).
     cb_registry = CircuitBreakerRegistry(
-        count_500=settings.cb_count_500, count_429=settings.cb_count_429
+        count_500=settings.cb_count_500,
+        count_429=settings.cb_count_429,
+        sliding_window_seconds=float(settings.cb_window_seconds),
+        failure_rate_threshold=settings.cb_failure_rate_threshold,
+        metrics=registry,
     )
     # FIX(3.3): redis-бэкенды процесса (RedisTokenCache/RedisRateLimiter) —
     # /ready пингует уже открытое соединение бэкенда вместо нового RespClient
