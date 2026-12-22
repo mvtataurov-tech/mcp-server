@@ -6,6 +6,7 @@
 """
 
 import base64
+import os
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -86,3 +87,30 @@ def fixture_spec() -> dict[str, Any]:
     raw = SPEC_PATH.read_text(encoding="utf-8")
     spec: dict[str, Any] = yaml.safe_load(raw)
     return spec
+
+
+def _gh_error_annotation(file: str, line: int, title: str, message: str) -> None:
+    """Workflow-команда ::error:: → аннотация check-run в GitHub Actions.
+
+    Job-логи runner'а доступны только с admin-правами, а аннотации читаются
+    публичным API — так видно имя и трейсбек упавшего теста без доступа к логам.
+    """
+    escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    print(f"::error file={file},line={line},title={title}::{escaped}")
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    if os.environ.get("GITHUB_ACTIONS") != "true" or not report.failed:
+        return
+    file, line, _ = report.location
+    _gh_error_annotation(
+        file, (line or 0) + 1, f"pytest {report.when}", report.longreprtext or "failed"
+    )
+
+
+def pytest_collectreport(report: pytest.CollectReport) -> None:
+    if os.environ.get("GITHUB_ACTIONS") != "true" or not report.failed:
+        return
+    _gh_error_annotation(
+        str(report.path), 1, "pytest collect", report.longreprtext or "collection failed"
+    )
