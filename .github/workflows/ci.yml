@@ -33,7 +33,22 @@ jobs:
         run: make lint
 
       - name: Tests
-        run: make test
+        shell: bash
+        run: |
+          set -o pipefail
+          make test 2>&1 | tee pytest-output.log
+
+      # Логи тестов доступны без admin-прав к job-логам: артефакт при падении.
+      - name: Upload test logs (on failure)
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: test-logs
+          path: |
+            pytest-output.log
+            reports/junit.xml
+          if-no-files-found: ignore
+          retention-days: 7
 
       # FIX(S10): аудит зависимостей по uv.lock и поиск секретов в истории.
       - name: Dependency audit (pip-audit)
