@@ -8,7 +8,7 @@
 import base64
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +17,8 @@ import pytest
 import yaml
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
+
+from mcp_gateway.spec_loader import get_spec_cache
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 SPEC_PATH = FIXTURES_DIR / "gateway_spec.yaml"
@@ -87,6 +89,18 @@ def fixture_spec() -> dict[str, Any]:
     raw = SPEC_PATH.read_text(encoding="utf-8")
     spec: dict[str, Any] = yaml.safe_load(raw)
     return spec
+
+
+@pytest.fixture(autouse=True)
+def _reset_spec_cache() -> Iterator[None]:
+    """Изоляция тестов от process-wide SpecCache (FIX(spec-cache)).
+
+    load_spec/load_policy_spec кэшируют разобранные спеки в singleton'е по
+    источнику; без очистки между тестами повторное использование того же
+    источника (тот же URL/путь) видело бы устаревшую запись предыдущего теста.
+    """
+    yield
+    get_spec_cache().clear()
 
 
 def _gh_error_annotation(file: str, line: int, title: str, message: str) -> None:
