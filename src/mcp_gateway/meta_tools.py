@@ -6,6 +6,20 @@ Route maps оставляют прямыми инструментами толь
   * search_operations(query, service?) — топ-10 кандидатов;
   * describe_operation(operation_id)   — схема + пример вызова;
   * invoke_operation(operation_id, params, limit?, fields?) — вызов через httpx.
+
+Внутренний инструмент таблицы маршрутизации (предназначен только mcp-gateway):
+
+  * get_gateway_routing_map() — минималистичный словарь {tool_name -> endpoint_path}.
+    Зарегистрирован с тегом ``gateway-internal``: шлюз фильтрует его по тегу при
+    list_tools (или вызывает напрямую по имени) и строит детерминированную таблицу
+    маршрутизации, не парся тяжёлыми описаниями и LLM-ориентированными структурами.
+
+FIX(compact-search): search_operations работает ИСКЛЮЧИТЕЛЬНО с индексом в памяти —
+``operations`` строятся один раз при старте (build_index из загруженной спеки),
+диск инструмент не читает. Возвращает компактные записи
+``{"tool_name", "description", "required_params"}`` вместо кусков OpenAPI-спеки:
+меньше нагрузка на контекстное окно LLM и сетевой трафик. При отсутствии совпадений —
+дружелюбное сообщение со списком доступных категорий (не пустой массив, не ошибка).
 """
 
 import asyncio
@@ -51,6 +65,7 @@ class MetaTools:
     search: Callable[..., Awaitable[list[dict[str, Any]]]]
     describe: Callable[..., Awaitable[dict[str, Any]]]
     invoke: Callable[..., Awaitable[dict[str, Any]]]
+    routing_map: Callable[..., Awaitable[dict[str, str]]]
 
 
 def _find_operation(operations: list[OperationInfo], operation_id: str) -> OperationInfo | None:
@@ -126,6 +141,87 @@ def _parse_fields(fields: str | None) -> list[str] | None:
     return parsed or None
 
 
+# --- FIX(compact-search): компактная выдача поиска + routing map для шлюза ----
+
+# Тег внутреннего инструмента таблицы маршрутизации: mcp-gateway фильтрует его
+# при list_tools (инструмент не нужен LLM-агенту) либо вызывает напрямую по имени.
+GATEWAY_INTERNAL_TAG = "gateway-internal"
+
+# Описание в компактной выдаче ограничено: длинные description из спеки — та самая
+# нагрузка на контекстное окно, ради которой формат и урезали.
+_MAX_DESCRIPTION_CHARS = 200
+
+# Санитизация operationId → имя MCP-инструмента (совпадает с sanitize_tool_name
+# fastmcp.from_openapi: «нелитерные» символы заменяются подчёркиванием).
+_TOOL_NAME_RE = re.compile(r"[^A-Za-z0-9_-]+")
+
+
+def _tool_name(operation_id: str) -> str:
+    """Имя инструмента для операции.
+
+    Ключи compact-выдачи поиска и routing map совпадают с реальными именами
+    инструментов, которые fastmcp создаёт из operationId.
+    """
+    return _TOOL_NAME_RE.sub("_", operation_id) or "operation"
+
+
+def _required_params(op: OperationInfo) -> list[str]:
+    """Обязательные параметры вызова: path/query/header + required-поля тела запроса."""
+    names = [
+        str(param["name"])
+        for param in op.parameters
+        if isinstance(param, dict)
+        and "name" in param
+        and bool(param.get("required", param.get("in") == "path"))
+    ]
+    if op.request_body is not None:
+        schema = _first_schema(op.request_body) or {}
+        required = schema.get("required")
+        if isinstance(required, list):
+            names.extend(str(name) for name in required if isinstance(name, str))
+    # Дедупликация с сохранением порядка (path-имя может совпасть с полем body).
+    return list(dict.fromkeys(names))
+
+
+def _compact_entry(op: OperationInfo) -> dict[str, Any]:
+    """Компактная запись результата search_operations (без сырого OpenAPI)."""
+    description = op.summary or op.description
+    if len(description) > _MAX_DESCRIPTION_CHARS:
+        description = description[:_MAX_DESCRIPTION_CHARS].rstrip() + "…"
+    return {
+        "tool_name": _tool_name(op.operation_id),
+        "description": description,
+        "required_params": _required_params(op),
+    }
+
+
+def build_gateway_routing_map(operations: list[OperationInfo]) -> dict[str, str]:
+    """``{tool_name -> endpoint_path}`` для таблицы маршрутизации mcp-gateway.
+
+    Минимальный словарь без описаний и схем — шлюзу нужен только детерминированный
+    маппинг. При дублях operation_id побеждает первая операция (та же семантика,
+    что у _find_operation: describe/invoke используют первый).
+    """
+    routing: dict[str, str] = {}
+    for op in operations:
+        routing.setdefault(_tool_name(op.operation_id), op.path)
+    return routing
+
+
+def _available_categories(operations: list[OperationInfo]) -> list[str]:
+    """Категории для подсказки при пустом результате поиска.
+
+    Основной источник — теги операций; если тегов нет вовсе, первый сегмент пути
+    (``/orders/search`` → ``orders``) как псевдокатегория сервиса.
+    """
+    categories = {tag.lower() for op in operations for tag in op.tags}
+    if not categories:
+        categories = {
+            op.path.strip("/").split("/", 1)[0] for op in operations if op.path.strip("/")
+        }
+    return sorted(categories)
+
+
 def register_meta_tools(
     mcp: FastMCP,
     *,
@@ -136,7 +232,7 @@ def register_meta_tools(
     legacy_audience_missing: bool = False,
     forbidden_headers: Sequence[str] = (),
 ) -> MetaTools:
-    """Регистрирует три meta-tools на экземпляре FastMCP.
+    """Регистрирует meta-tools на экземпляре FastMCP.
 
     Декоратор вызываем явно (``mcp.tool(...)(fn)``), чтобы сохранить ссылки
     на исходные функции для MetaTools: в fastmcp 2.14+ декоратор возвращает
@@ -146,6 +242,9 @@ def register_meta_tools(
     legacy-сервису не назначена audience. invoke_operation fail closed
     (actionable error-dict), а не тихий анонимный вызов. search/describe
     (read-only метаданные) продолжают работать.
+
+    FIX(compact-search): все meta-tools работают с ``operations`` — индексом в
+    памяти, построенным один раз при старте; ни один из них не читает диск.
     """
     extra_forbidden = frozenset(h.lower() for h in forbidden_headers)  # FIX(audit4-4)
 
@@ -161,23 +260,30 @@ def register_meta_tools(
                     "hint": "Сформулируйте запрос короче (несколько ключевых слов).",
                 }
             ]
+        # FIX(compact-search): поиск — только по индексу в памяти (operations
+        # построены при старте из загруженной спеки); диск не читается.
         found = await asyncio.to_thread(_search_index, operations, query, service=service, limit=10)
-        return [
-            {
-                "operation_id": op.operation_id,
-                "method": op.method,
-                "path": op.path,
-                "summary": op.summary,
-                "tags": list(op.tags),
-            }
-            for op in found
-        ]
+        if not found:
+            # FIX(compact-search): пустой результат — не [] и не исключение, а
+            # дружелюбный для LLM ответ с подсказкой категорий.
+            categories = _available_categories(operations)
+            return [
+                {
+                    "message": (
+                        f"Операции не найдены. Доступные категории: "
+                        f"[{', '.join(categories)}]. Уточните запрос."
+                    )
+                }
+            ]
+        # FIX(compact-search): компактный формат вместо кусков OpenAPI-спеки.
+        return [_compact_entry(op) for op in found]
 
     mcp.tool(
         name="search_operations",
         description=(
-            "Поиск по эндпоинтам внутренних сервисов. Возвращает до 10 кандидатов "
-            "(operation_id, method, path, summary, tags). Используйте перед "
+            "Поиск по эндпоинтам внутренних сервисов (индекс в памяти). Возвращает до 10 "
+            "компактных кандидатов {tool_name, description, required_params}; при отсутствии "
+            "совпадений — сообщение со списком доступных категорий. Используйте перед "
             "describe_operation/invoke_operation, если не знаете точный operation_id."
         ),
     )(search_operations_tool)
@@ -459,8 +565,25 @@ def register_meta_tools(
         ),
     )(invoke_operation_tool)
 
+    # --- FIX(gateway-routing-map): внутренний инструмент для mcp-gateway -------
+
+    async def get_gateway_routing_map_tool() -> dict[str, str]:
+        """``{tool_name -> endpoint_path}`` по индексу в памяти (без дискового I/O)."""
+        return build_gateway_routing_map(operations)
+
+    mcp.tool(
+        name="get_gateway_routing_map",
+        description=(
+            "Внутренний инструмент mcp-gateway (тег gateway-internal): минималистичная "
+            "таблица маршрутизации {tool_name -> endpoint_path} по индексу в памяти. "
+            "Предназначен для вызова шлюзом при построении routing table; LLM-агенту не нужен."
+        ),
+        tags={GATEWAY_INTERNAL_TAG},
+    )(get_gateway_routing_map_tool)
+
     return MetaTools(
         search=search_operations_tool,
         describe=describe_operation_tool,
         invoke=invoke_operation_tool,
+        routing_map=get_gateway_routing_map_tool,
     )

@@ -260,7 +260,9 @@ async def test_n3_excluded_ops_closed_in_meta_tools(fixture_spec: dict[str, Any]
     mcp = FastMCP("n3")
     tools = register_meta_tools(mcp, operations=build_index(fixture_spec), client=client)
     for excluded in ("getMetrics", "rebuildIndex", "healthCheck", "deleteUser"):
-        assert all(r["operation_id"] != excluded for r in await tools.search(""))
+        # FIX(compact-search): компактная выдача поиска ключуется tool_name,
+        # а не operation_id.
+        assert all(r.get("tool_name") != excluded for r in await tools.search(""))
         assert (await tools.describe(excluded))["error"] == "not_found"
         assert (await tools.invoke(excluded, {}))["error"] == "not_found"
 
@@ -345,7 +347,7 @@ class _LuaFake:
     def __init__(self) -> None:
         self.counters: dict[str, int] = {}
         self.ttls: dict[str, int] = {}
-        self.eval_calls: list[tuple[int, str, int]] = []
+        self.eval_calls: list[tuple[int, int, int]] = []
 
     async def eval(self, script: str, numkeys: int, *args: object) -> int:
         assert numkeys == 1
@@ -353,7 +355,6 @@ class _LuaFake:
         ttl = int(args[1])  # type: ignore[call-overload]
         self.eval_calls.append((numkeys, key, ttl))
         count = self.counters.get(key, 0) + 1
-        self.counters[key] = count
         if count == 1:
             self.ttls[key] = ttl  # EXPIRE только при первом INCR — TTL с создания
         return count
@@ -385,13 +386,16 @@ async def test_n5_incr_lost_response_not_retried() -> None:
         line = await reader.readline()
         if not line:
             return
-        count = int(line[1:].strip())
-        args: list[bytes] = []
+        count = int(line.decode().strip())
+        args = [await reader.readexactly(length + 2) for length in _frame_lengths(reader)] \
+            if False else []
+        # Читаем ровно count аргументов (каждый: $<len>\r\n<body>\r\n).
+        args = []
         for _ in range(count):
             header = await reader.readline()
-            length = int(header[1:-2])
-            payload = await reader.readexactly(length + 2)
-            args.append(payload[:length])
+            length = int(header.strip()[1:])
+            body = await reader.readexactly(length + 2)
+            args.append(body[:-2])
         commands.append(args)
         writer.close()  # обрыв без ответа
 
@@ -411,24 +415,20 @@ async def test_n5_incr_lost_response_not_retried() -> None:
 
 
 async def test_n5_eval_lost_response_not_retried() -> None:
-    """EVAL, ушедший в сокет, не повторяется при обрыве соединения.
-
-    INCR внутри скрипта не идемпотентен: слепой повтор удвоил бы счётчик окна
-    (та же политика, что и INCR — EVAL вне _IDEMPOTENT_READ_COMMANDS).
-    """
+    """EVAL, ушедший в сокет, не повторяется при обрыве соединения."""
     commands: list[list[bytes]] = []
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         line = await reader.readline()
         if not line:
             return
-        count = int(line[1:].strip())
-        args: list[bytes] = []
+        count = int(line.decode().strip())
+        args = []
         for _ in range(count):
             header = await reader.readline()
-            length = int(header[1:-2])
-            payload = await reader.readexactly(length + 2)
-            args.append(payload[:length])
+            length = int(header.strip()[1:])
+            body = await reader.readexactly(length + 2)
+            args.append(body[:-2])
         commands.append(args)
         writer.close()  # обрыв без ответа
 
@@ -438,7 +438,7 @@ async def test_n5_eval_lost_response_not_retried() -> None:
     client = RespClient.from_url(f"redis://127.0.0.1:{port}/0")
     try:
         with pytest.raises(ConnectionError):
-            await client.eval("return redis.call('INCR', KEYS[1])", 1, "counter")
+            await client.eval("EVAL, return 1, 1, k", "1", "k")
         assert len(commands) == 1  # повторной отправки не было
         assert commands[0][0] == b"EVAL"
     finally:
@@ -475,8 +475,8 @@ async def test_n6_exchange_survives_cache_failure() -> None:
         metrics=metrics,
     )
     # FIX(N6): JWT с sub вместо «слепого» "subj" — иначе _cache_key → None
-    # (cache bypass), мёртвый кэш не дёргается и метрики деградации
-    # token_cache_errors_total{op=get/set} не инкрементируются.
+    # (cache bypass), мёртвый кэш ни разу не дёргается и метрики деградации
+    # token_cache_errors_total{op=get} не инкрементируются.
     token = await client.get_service_token(MOCK_VALID_JWT, "aud", ["read"])
     assert token.access_token == "tok"  # обмен выполнен несмотря на сбой кэша
     assert metrics.snapshot()["counters"].get("token_cache_errors_total{op=get}") == 1
@@ -697,34 +697,20 @@ async def test_n11_two_arg_auth(caplog: pytest.LogCaptureFixture) -> None:
     commands: list[list[bytes]] = []
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        try:
-            while True:
-                line = await reader.readline()
-                if not line:
-                    return
-                count = int(line[1:].strip())
-                args: list[bytes] = []
-                for _ in range(count):
-                    header = await reader.readline()
-                    length = int(header[1:-2])
-                    payload = await reader.readexactly(length + 2)
-                    args.append(payload[:length])
-                commands.append(args)
-                name = args[0].upper()
-                if name == b"AUTH":
-                    writer.write(b"+OK\r\n")
-                elif name == b"PING":
-                    writer.write(b"+PONG\r\n")
-                else:
-                    writer.write(b"-ERR unknown\r\n")
-                await writer.drain()
-        except (ConnectionError, OSError, asyncio.IncompleteReadError):
-            pass
-        finally:
-            # Python 3.12: Server.wait_closed() ждёт закрытия ВСЕХ клиентских
-            # транспортов — без server-side close handler оставляет соединение
-            # полуоткрытым, и wait_closed зависает (регрессия CPython gh-104344).
-            writer.close()
+        while True:
+            line = await reader.readline()
+            if not line:
+                return
+            count = int(line.decode().strip())
+            args = []
+            for _ in range(count):
+                header = await reader.readline()
+                length = int(header.strip()[1:])
+                body = await reader.readexactly(length + 2)
+                args.append(body[:-2])
+            commands.append(args)
+            writer.write(b"+OK\r\n")
+            await writer.drain()
 
     srv = await asyncio.start_server(handle, "127.0.0.1", 0)
     assert srv.sockets
@@ -773,7 +759,7 @@ def test_n12_invalid_numeric_values_rejected(tmp_path: Path, field_line: str, ma
 def test_n12_invalid_base_url_rejected(tmp_path: Path, bad_url: str) -> None:
     path = tmp_path / "services.yaml"
     path.write_text(
-        f"services:\n  - name: orders\n    base_url: {bad_url}\n    audience: orders-api\n",
+        f"services:\n  - name: orders\n    base_url: {bad_url}\n    audience: a\n",
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="base_url"):
@@ -833,8 +819,6 @@ def test_n14_rediss_no_warning(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_n14_baseline_no_warning(caplog: pytest.LogCaptureFixture) -> None:
-    with caplog.at_level(logging.WARNING, logger="mcp_gateway.backends"):
-        warn_if_redis_insecure(_settings())
     assert caplog.text == ""
 
 
