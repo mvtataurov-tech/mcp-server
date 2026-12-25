@@ -517,7 +517,8 @@ class TokenExchangeClient:
         if entry is None or now - entry[0] >= _SUB_WATCH_WINDOW:
             if len(self._sub_watch) >= _SUB_WATCH_MAX_KEYS:
                 self._sub_watch.pop(next(iter(self._sub_watch)))
-            entry = (now, set(), 0.0)
+            # monotonic() считается от загрузки хоста: 0.0 глушил бы первое предупреждение.
+            entry = (now, set(), -math.inf)
         window_start, subs, last_warn = entry
         subs.add(str(sub))
         if len(subs) > _SUB_WATCH_THRESHOLD and now - last_warn >= _SUB_WATCH_WARN_COOLDOWN:

@@ -356,3 +356,20 @@ async def test_sub_rotation_warns_about_thrashing(
     assert len(warnings) == 1  # cooldown: одно предупреждение на клиента
     assert "c1" in warnings[0].getMessage()
     assert "u5" not in warnings[0].getMessage()  # значения sub не логируются
+
+
+async def test_sub_rotation_warns_on_freshly_booted_host(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    idp_handler: tuple[dict[str, Any], Callable[[httpx.Request], httpx.Response]],
+) -> None:
+    """Аптайм меньше cooldown не подавляет первое предупреждение."""
+    _, handler = idp_handler
+    client = _client(handler, cache=None)
+    monkeypatch.setattr("mcp_gateway.token_exchange.time.monotonic", lambda: 1.0)
+
+    with caplog.at_level(logging.WARNING, logger="mcp_gateway.token_exchange"):
+        for i in range(6):
+            client._watch_sub_rotation(_mock_jwt({"sub": f"u{i}", "client_id": "c1"}))
+
+    assert sum("cache thrashing" in r.getMessage() for r in caplog.records) == 1
