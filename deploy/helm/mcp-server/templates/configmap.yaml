@@ -1,9 +1,9 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: mcp-gateway-config
+  name: mcp-server-config
   labels:
-    app.kubernetes.io/name: mcp-gateway
+    app.kubernetes.io/name: mcp-server
     app.kubernetes.io/instance: {{ .Release.Name }}
 data:
   MCP_HOST: "0.0.0.0"

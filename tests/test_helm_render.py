@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-CHART_DIR = Path(__file__).resolve().parents[1] / "deploy" / "helm" / "mcp-gateway"
+CHART_DIR = Path(__file__).resolve().parents[1] / "deploy" / "helm" / "mcp-server"
 
 pytestmark = pytest.mark.skipif(
     shutil.which("helm") is None, reason="helm не установлен (локально/CI)"
@@ -17,7 +17,7 @@ pytestmark = pytest.mark.skipif(
 
 def _render(*extra_args: str) -> str:
     result = subprocess.run(
-        ["helm", "template", "mcp-gateway", str(CHART_DIR), *extra_args],
+        ["helm", "template", "mcp-server", str(CHART_DIR), *extra_args],
         capture_output=True,
         text=True,
         check=True,

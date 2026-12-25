@@ -10,7 +10,7 @@
   * gateway — mcp_gateway.server.create_app() c env-конфигом и временным
     services.yaml (billing → mock).
 
-Сценарий: минт JWT (aud=mcp-gateway) → 401 без токена → tools/list →
+Сценарий: минт JWT (aud=mcp-server) → 401 без токена → tools/list →
 find_customer_by_identifier / get_customer_recent_payments → redacted-отчёт
 (какие scopes, какая audience вниз, сколько записей, нет ли passthrough).
 
@@ -281,7 +281,7 @@ def main() -> None:
                 "MCP_AUTH_ENABLED": "true",
                 "MCP_OIDC_ISSUER_URL": idp.issuer,
                 "MCP_OIDC_JWKS_URL": f"{idp.issuer}/jwks.json",
-                "MCP_RESOURCE_AUDIENCE": "mcp-gateway",
+                "MCP_RESOURCE_AUDIENCE": "mcp-server",
                 "MCP_TOKEN_EXCHANGE_URL": f"{idp.issuer}/token",
                 "MCP_TOKEN_EXCHANGE_CLIENT_ID": "dev-gateway",
                 "MCP_TOKEN_EXCHANGE_CLIENT_SECRET": "check-auth-only-not-a-secret",
@@ -303,7 +303,7 @@ def main() -> None:
 
         print("== 4. Входящий JWT (минт на mock IdP) ==")
         user_token = idp.mint(
-            audience="mcp-gateway", scopes=["billing.read"], sub="user-42", client_id="agent-x"
+            audience="mcp-server", scopes=["billing.read"], sub="user-42", client_id="agent-x"
         )
         incoming_prefix = user_token[:12]
         incoming_sha256 = hashlib.sha256(user_token.encode()).hexdigest()[:16]
@@ -380,7 +380,7 @@ def main() -> None:
         print()
         print("== Redacted-отчёт ==")
         print(
-            "  входящий токен : aud=mcp-gateway sub=user-42 scopes=['billing.read'] "
+            "  входящий токен : aud=mcp-server sub=user-42 scopes=['billing.read'] "
             f"prefix={incoming_prefix}…"
         )
         if echo:

@@ -130,7 +130,7 @@ class Settings(BaseSettings):
     auth_enabled: bool = True
     oidc_issuer_url: str | None = None  # iss, который проверяем
     oidc_jwks_url: str | None = None  # JWKS IdP (публичные ключи)
-    resource_audience: str = "mcp-gateway"  # aud: наш resource identifier
+    resource_audience: str = "mcp-server"  # aud: наш resource identifier
     jwt_algorithm: str = "RS256"
     jwks_cache_ttl: int = 300  # секунд
     # FIX(audit3-4): предельный возраст устаревших ключей при недоступном IdP (0 — без предела).

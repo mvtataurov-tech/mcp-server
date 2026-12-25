@@ -2,14 +2,14 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: mcp-gateway
-  namespace: mcp-gateway
+  name: mcp-server
+  namespace: mcp-server
   labels:
-    app.kubernetes.io/name: mcp-gateway
+    app.kubernetes.io/name: mcp-server
 spec:
   type: ClusterIP
   selector:
-    app: mcp-gateway
+    app: mcp-server
   ports:
     - name: http
       port: 80

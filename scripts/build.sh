@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Сборка Docker-образа mcp-gateway.
+# Сборка Docker-образа mcp-server.
 #
 # Использование:
 #   bash scripts/build.sh              # тег = version+git sha, локально (--load)
@@ -7,7 +7,7 @@
 #   bash scripts/build.sh --latest     # + дополнительный тег :latest
 #   TAG=v1.2.3 bash scripts/build.sh   # явный тег
 #
-# Env: REGISTRY (ghcr.io), IMAGE_REPO (mvtataurov-tech/mcp-gateway), TAG.
+# Env: REGISTRY (ghcr.io), IMAGE_REPO (mvtataurov-tech/mcp-server), TAG.
 # BuildKit-кэш при --push: --cache-from предыдущего образа реестра
 # (best effort — если образа ещё нет, кэш просто не используется).
 

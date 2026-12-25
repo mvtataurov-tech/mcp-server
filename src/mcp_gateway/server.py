@@ -89,7 +89,7 @@ from .metrics import MetricsRegistry
 from .preprocess import preprocess_spec
 from .ratelimit import RateLimiter
 from .resilience import CircuitBreaker, CircuitBreakerRegistry
-from .route_maps import BASE_ROUTE_MAPS
+from .route_maps import BASE_ROUTE_MAPS, mark_read_only
 from .service_policy import ServicePolicy, load_service_policies
 from .services_server import mount_services
 from .spec_loader import load_spec
@@ -705,6 +705,7 @@ async def create_server(
             client=http_client,
             name="mcp-gateway",
             route_maps=ROUTE_MAPS,
+            mcp_component_fn=mark_read_only,
             auth=auth_provider,
         )
     else:

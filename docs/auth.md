@@ -6,7 +6,7 @@
 
 ```text
 Агент / LLM-клиент
-   │  Bearer: aud=mcp-gateway, scopes=[mcp.invoke, …]
+   │  Bearer: aud=mcp-server, scopes=[mcp.invoke, …]
    ▼
 POST /mcp (Streamable HTTP, stateless)
    │
@@ -40,7 +40,7 @@ Downstream-сервис проверяет токен своей audience
 
 | Токен | Выдаёт | `aud` | Кто проверяет | Хранение |
 | --- | --- | --- | --- | --- |
-| Входящий Bearer | IdP | `MCP_RESOURCE_AUDIENCE` (`mcp-gateway`) | Шлюз: подпись по JWKS, `iss`, `aud`, `exp`, `nbf` | Не кэшируется; живёт в contextvar на время вызова |
+| Входящий Bearer | IdP | `MCP_RESOURCE_AUDIENCE` (`mcp-server`) | Шлюз: подпись по JWKS, `iss`, `aud`, `exp`, `nbf` | Не кэшируется; живёт в contextvar на время вызова |
 | Токен сервиса | Token endpoint IdP, grant `token-exchange` | `audience` политики (`api://billing`) | Downstream-сервис | Кэш `memory` или `redis`, TTL не больше остатка жизни входящего токена |
 | Учётные данные клиента шлюза | IdP | — | IdP на token endpoint | Только окружение или Kubernetes Secret |
 
@@ -54,7 +54,7 @@ Downstream-сервис проверяет токен своей audience
 
 ## 3. Почему нет token passthrough
 
-Входящий токен выпущен для `aud=mcp-gateway`. Если передать его сервису как есть:
+Входящий токен выпущен для `aud=mcp-server`. Если передать его сервису как есть:
 
 1. Сервис, проверяющий audience (RFC 8707), отклонит его.
 2. Scopes не сужаются: сервис получит всё, что есть у пользователя, а не нужное для операции.
@@ -112,3 +112,17 @@ Downstream-сервис проверяет токен своей audience
 4. `MCP_REQUIRED_SCOPES` проверяется на вызовах сервисов и в курированных tools; `search_operations` и `describe_operation` его не проверяют, они только читают метаданные.
 5. Токены сервисов в Redis хранятся без шифрования. Нужны TLS, ACL и сетевая изоляция.
 6. Курированные tools реализованы только для billing; остальные сервисы работают через инструменты из спеки и meta-tools.
+
+## 9. Работа за mcp-gateway
+
+- **Audience.** `MCP_RESOURCE_AUDIENCE` (по умолчанию `mcp-server`) должен совпадать с `audience` этого сервера в настройках mcp-gateway и отличаться от audience самого шлюза, иначе токен агента принимается в обход шлюза.
+- **Квоты.** Если в токене есть `client_id` и отличный от него `sub`, лимит считается на пару: пользователи за общим клиентом не делят один бакет.
+- **Чтение.** GET/HEAD-инструменты и справочные meta-tools помечены `readOnlyHint`; шлюз с `trust_read_only_hints` требует для них только `scopes_read`.
+- **Сеть.** `deploy/k8s/05-networkpolicy.yaml` пускает поды mcp-gateway из namespace `mcp-system`; при другом namespace поправьте селектор.
+- **Таймауты.** Таймаут `tools/call` на шлюзе должен быть больше `MCP_REQUEST_TIMEOUT`.
+
+### Переход с прежних значений
+
+- Audience по умолчанию был `mcp-gateway`. Обновите выдачу токенов в IdP или задайте `MCP_RESOURCE_AUDIENCE` явно.
+- Образ, чарт и Kubernetes-ресурсы называются `mcp-server`, namespace — `mcp-server`. Установка под старым именем не обновится на месте: поставьте новый релиз, перенесите Secret и ConfigMap, затем удалите старый.
+- Ключ квоты для токенов с `client_id` и `sub` изменился: счётчики начинаются заново.

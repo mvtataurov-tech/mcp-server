@@ -9,7 +9,7 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_REPO: mvtataurov-tech/mcp-gateway
+  IMAGE_REPO: mvtataurov-tech/mcp-server
 
 jobs:
   test:

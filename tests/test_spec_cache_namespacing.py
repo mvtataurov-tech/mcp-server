@@ -1,22 +1,22 @@
 """Тесты FIX(spec-cache) и FIX(namespacing).
 
-  * in-memory кэш спецификаций: парсинг строго один раз на источник
-    (последовательные вызовы + конкурентный single-flight), hot reload по
-    SIGHUP и watcher'ом файлов (mtime/size);
-  * отсутствие файла спеки ≠ фатально: сервис пропускается, сбой НЕ кэшируется,
-    восстановление после появления файла — без рестарта;
-  * строгий неймспейсинг: все имена инструментов несут префикс имени сервиса
-    из services.yaml (billing + create_invoice → billing_create_invoice),
-    валидация при старте + автофикс unprefixed operationId;
-  * описания инструментов содержат список обязательных параметров и маркер
-    обязательного тела запроса — то, что видит LLM.
+* in-memory кэш спецификаций: парсинг строго один раз на источник
+  (последовательные вызовы + конкурентный single-flight), hot reload по
+  SIGHUP и watcher'ом файлов (mtime/size);
+* отсутствие файла спеки ≠ фатально: сервис пропускается, сбой НЕ кэшируется,
+  восстановление после появления файла — без рестарта;
+* строгий неймспейсинг: все имена инструментов несут префикс имени сервиса
+  из services.yaml (billing + create_invoice → billing_create_invoice),
+  валидация при старте + автофикс unprefixed operationId;
+* описания инструментов содержат список обязательных параметров и маркер
+  обязательного тела запроса — то, что видит LLM.
 """
 
 import asyncio
 import os
 import signal
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -53,9 +53,7 @@ BILLING_SPEC: dict[str, Any] = {
                 "operationId": "list_invoices",
                 "tags": ["agent"],
                 "summary": "Список счетов",
-                "parameters": [
-                    {"name": "limit", "in": "query", "schema": {"type": "integer"}}
-                ],
+                "parameters": [{"name": "limit", "in": "query", "schema": {"type": "integer"}}],
                 "responses": {"200": {"description": "ok"}},
             },
         },
@@ -98,7 +96,7 @@ def _count_parses(monkeypatch: pytest.MonkeyPatch, module: Any) -> dict[str, int
 
     def counting(raw: str, *, name: str = "") -> dict[str, Any]:
         calls["n"] += 1
-        return real_parse(raw, name=name)
+        return cast("dict[str, Any]", real_parse(raw, name=name))
 
     monkeypatch.setattr(module, "parse_spec", counting)
     return calls
@@ -142,18 +140,16 @@ async def test_load_spec_single_flight_under_concurrency(
         calls["n"] += 1
         started.set()
         await release.wait()  # удерживаем загрузчика до scheduling всех задач
-        return yaml.safe_dump(BILLING_SPEC)
+        return str(yaml.safe_dump(BILLING_SPEC))
 
     monkeypatch.setattr(spec_loader, "fetch_spec_text", fake_fetch)
-    settings = Settings(
+    settings = Settings(  # type: ignore[call-arg]
         _env_file=None,
         auth_enabled=False,
         openapi_spec_url="http://spec.test/billing.yaml",
     )
 
-    tasks = [
-        asyncio.create_task(spec_loader.load_spec(settings, cache=cache)) for _ in range(5)
-    ]
+    tasks = [asyncio.create_task(spec_loader.load_spec(settings, cache=cache)) for _ in range(5)]
     await asyncio.wait_for(started.wait(), timeout=2.0)
     release.set()
     specs = await asyncio.gather(*tasks)
@@ -247,9 +243,7 @@ async def test_legacy_load_spec_missing_file_raises_then_recovers(
 ) -> None:
     """Legacy-путь: FileNotFoundError при отсутствии файла → успех после появления."""
     spec_file = tmp_path / "legacy.openapi.yaml"
-    settings = Settings(
-        _env_file=None, auth_enabled=False, openapi_spec_path=str(spec_file)
-    )
+    settings = Settings(_env_file=None, auth_enabled=False, openapi_spec_path=str(spec_file))  # type: ignore[call-arg]
 
     with pytest.raises(FileNotFoundError):
         await spec_loader.load_spec(settings, cache=cache)
@@ -321,7 +315,7 @@ def test_prepare_service_spec_does_not_mutate_source() -> None:
     }
     # Исходная спека не тронута (meta-tools/build_index видят оригинальные id).
     assert source_ids == {"create_invoice", "list_invoices", "void_invoice"}
-    assert all(name.startswith("billing_") for name in prepared_ids)
+    assert all(str(name).startswith("billing_") for name in prepared_ids)
 
 
 def test_enrich_descriptions_lists_required_params() -> None:
@@ -334,7 +328,7 @@ def test_enrich_descriptions_lists_required_params() -> None:
     assert "Required parameters: currency (query)." in create_desc
     assert "Request body is required." in create_desc
 
-    void_desc = spec["paths"]["/invoices/{invoice_id}/void"]["description"]
+    void_desc = spec["paths"]["/invoices/{invoice_id}/void"]["post"]["description"]
     assert "invoice_id (path)" in void_desc  # path-параметр обязателен всегда
 
     list_desc = spec["paths"]["/invoices"]["get"]["description"]
@@ -371,12 +365,8 @@ async def test_mount_services_tools_carry_service_prefix() -> None:
     mounted = await mount_services_with_spec(root)
     assert len(mounted) == 1
     tools = await mounted[0].list_tools()
-    assert all(tool.name.startswith("billing") for tool in tools), [
-        tool.name for tool in tools
-    ]
+    assert all(tool.name.startswith("billing") for tool in tools), [tool.name for tool in tools]
 
 
 async def mount_services_with_spec(root: Any) -> list[Any]:
-    return await services_server.mount_services(
-        root, [_policy()], specs={"billing": BILLING_SPEC}
-    )
+    return await services_server.mount_services(root, [_policy()], specs={"billing": BILLING_SPEC})

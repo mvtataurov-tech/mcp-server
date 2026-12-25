@@ -17,7 +17,7 @@ mcp-gateway — MCP-сервер (Streamable HTTP, `/mcp`), который пр�
 ```text
                                   ┌──────────────┐
   (1) LLM-агент / MCP-клиент ───▶ │ (2) Ingress /│
-        Bearer, aud=mcp-gateway   │ балансировщик│
+        Bearer, aud=mcp-server   │ балансировщик│
                                   └──────┬───────┘
                                          │
 ┌────────────────────────────────────────▼───────────────────────────────────┐
@@ -61,7 +61,7 @@ mcp-gateway — MCP-сервер (Streamable HTTP, `/mcp`), который пр�
 
 | № | Элемент | Модуль | Назначение |
 | --- | --- | --- | --- |
-| 1 | LLM-агент / MCP-клиент | — | Вызывает MCP-методы по Streamable HTTP, передаёт Bearer-токен пользователя с `aud=mcp-gateway` |
+| 1 | LLM-агент / MCP-клиент | — | Вызывает MCP-методы по Streamable HTTP, передаёт Bearer-токен пользователя с `aud=mcp-server` |
 | 2 | Ingress / балансировщик | инфраструктура | Терминирует TLS, раздаёт трафик между репликами, добавляет `X-Forwarded-For`. Адреса доверенных прокси задаются в `MCP_TRUSTED_PROXIES` |
 | 3 | HTTP-слой | `server.py`, `health.py`, `metrics.py` | ASGI-приложение: ограничение размера тела (413; для `/upload` — отдельный per-path лимит, chunked-тело спулится на диск), определение IP клиента, маршруты `/mcp`, `/upload`, `/health`, `/ready`, `/metrics`, graceful shutdown, фоновое повторное монтирование сервисов |
 | 4 | Auth-провайдер | `auth.py` | OAuth 2.1 resource server: проверка подписи и claims JWT, лимит неудачных попыток по IP, ответы 401/403/429/503 |

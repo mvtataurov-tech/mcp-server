@@ -2,9 +2,9 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: mcp-gateway-services
+  name: mcp-server-services
   labels:
-    app.kubernetes.io/name: mcp-gateway
+    app.kubernetes.io/name: mcp-server
     app.kubernetes.io/instance: {{ .Release.Name }}
 data:
   services.yaml: |

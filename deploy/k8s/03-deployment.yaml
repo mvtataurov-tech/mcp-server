@@ -1,19 +1,19 @@
-# Deployment mcp-gateway: 2 реплики, stateless (Redis — опциональный backend,
+# Deployment mcp-server: 2 реплики, stateless (Redis — опциональный backend,
 # в baseline memory/local не нужен), rolling update без недоступности.
 # Image перезаписывает scripts/deploy.sh через kubectl set image.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: mcp-gateway
-  namespace: mcp-gateway
+  name: mcp-server
+  namespace: mcp-server
   labels:
-    app: mcp-gateway
-    app.kubernetes.io/name: mcp-gateway
+    app: mcp-server
+    app.kubernetes.io/name: mcp-server
 spec:
   replicas: 2
   selector:
     matchLabels:
-      app: mcp-gateway
+      app: mcp-server
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -22,8 +22,8 @@ spec:
   template:
     metadata:
       labels:
-        app: mcp-gateway
-        app.kubernetes.io/name: mcp-gateway
+        app: mcp-server
+        app.kubernetes.io/name: mcp-server
     spec:
       # токен ServiceAccount шлюзу не нужен (API Kubernetes не используется).
       automountServiceAccountToken: false
@@ -35,20 +35,20 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: mcp-gateway
-          image: ghcr.io/mvtataurov-tech/mcp-gateway:0.4.0  # плейсхолдер; deploy.sh подставляет тег
+        - name: mcp-server
+          image: ghcr.io/mvtataurov-tech/mcp-server:0.4.0  # плейсхолдер; deploy.sh подставляет тег
           ports:
             - name: http
               containerPort: 8080
           envFrom:
             - configMapRef:
-                name: mcp-gateway-config
+                name: mcp-server-config
             - secretRef:
-                name: mcp-gateway-secrets
+                name: mcp-server-secrets
                 optional: true   # dev-кластер без token exchange стартует
           volumeMounts:
             - name: services-config
-              mountPath: /etc/mcp-gateway/services.yaml
+              mountPath: /etc/mcp-server/services.yaml
               subPath: services.yaml
               readOnly: true
             - name: tmp
@@ -89,6 +89,6 @@ spec:
       volumes:
         - name: services-config
           configMap:
-            name: mcp-gateway-services
+            name: mcp-server-services
         - name: tmp
           emptyDir: {}

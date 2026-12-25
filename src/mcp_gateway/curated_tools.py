@@ -10,6 +10,7 @@ from typing import Any
 
 from fastmcp import FastMCP
 
+from .route_maps import READ_ONLY
 from .service_policy import ServicePolicy
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,7 @@ def register_curated_tools(mcp: FastMCP, *, policies: tuple[ServicePolicy, ...] 
 
     mcp.tool(
         name="whoami",
+        annotations=READ_ONLY,
         description=(
             "Кто вызывает gateway: client_id, scopes и ключевые claims текущего "
             "Bearer-токена. Полезно для отладки авторизации (сырой токен не возвращается)."
@@ -70,6 +72,7 @@ def register_curated_tools(mcp: FastMCP, *, policies: tuple[ServicePolicy, ...] 
 
     mcp.tool(
         name="list_services",
+        annotations=READ_ONLY,
         description=(
             "Подключённые downstream-сервисы: имя, audience и read/write scopes. "
             "Используйте перед вызовами сервисных инструментов."

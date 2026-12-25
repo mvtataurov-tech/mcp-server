@@ -3,17 +3,17 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: mcp-gateway-services
-  namespace: mcp-gateway
+  name: mcp-server-services
+  namespace: mcp-server
   labels:
-    app.kubernetes.io/name: mcp-gateway
+    app.kubernetes.io/name: mcp-server
 data:
   services.yaml: |
     services:
       - name: orders
-        base_url: http://orders.mcp-gateway.svc.cluster.local:8081
+        base_url: http://orders.mcp-server.svc.cluster.local:8081
         audience: orders-api
-        spec_path: /etc/mcp-gateway/specs/orders.yaml
+        spec_path: /etc/mcp-server/specs/orders.yaml
         scopes_read: [orders.read]
         scopes_write: [orders.write, orders.refund]
         timeout: 15.0
@@ -21,12 +21,12 @@ data:
         cb_failure_threshold: 5
         cb_recovery_seconds: 30.0
       - name: customers
-        base_url: http://customers.mcp-gateway.svc.cluster.local:8082
+        base_url: http://customers.mcp-server.svc.cluster.local:8082
         audience: customers-api
-        spec_path: /etc/mcp-gateway/specs/customers.yaml
+        spec_path: /etc/mcp-server/specs/customers.yaml
         scopes_read: [customers.read]
         scopes_write: [customers.write]
         timeout: 15.0
         max_retries: 2
 # Спеки сервисов кладутся отдельным ConfigMap'ом (или init-контейнером,
-# скачивающим spec_url) и монтируются в /etc/mcp-gateway/specs/.
+# скачивающим spec_url) и монтируются в /etc/mcp-server/specs/.

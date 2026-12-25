@@ -37,6 +37,7 @@ from .headers import _FORBIDDEN_HEADERS as _FORBIDDEN_HEADERS  # noqa: PLC0414
 from .headers import _is_forbidden_header as _is_forbidden_header  # noqa: PLC0414
 from .index import MAX_QUERY_CHARS, OperationInfo
 from .index import search_operations as _search_index
+from .route_maps import READ_ONLY
 from .shaping import (
     DEFAULT_LIST_LIMIT,
     DEFAULT_MAX_CHARS,
@@ -280,6 +281,7 @@ def register_meta_tools(
 
     mcp.tool(
         name="search_operations",
+        annotations=READ_ONLY,
         description=(
             "Поиск по эндпоинтам внутренних сервисов (индекс в памяти). Возвращает до 10 "
             "компактных кандидатов {tool_name, description, required_params}; при отсутствии "
@@ -319,6 +321,7 @@ def register_meta_tools(
 
     mcp.tool(
         name="describe_operation",
+        annotations=READ_ONLY,
         description=(
             "Полное описание эндпоинта по operation_id: параметры, тело запроса, "
             "коды ответов и пример корректного вызова."
@@ -573,6 +576,7 @@ def register_meta_tools(
 
     mcp.tool(
         name="get_gateway_routing_map",
+        annotations=READ_ONLY,
         description=(
             "Внутренний инструмент mcp-gateway (тег gateway-internal): минималистичная "
             "таблица маршрутизации {tool_name -> endpoint_path} по индексу в памяти. "

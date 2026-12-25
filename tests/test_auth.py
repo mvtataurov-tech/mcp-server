@@ -196,7 +196,7 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     # FIX: auth_enabled=True по умолчанию без JWKS-URL требует dev_mode=True
     # (валидатор _validate_auth_jwks); на проверяемые дефолты не влияет.
     settings = Settings(_env_file=None, dev_mode=True)  # type: ignore[call-arg]
-    assert settings.resource_audience == "mcp-gateway"
+    assert settings.resource_audience == "mcp-server"
     assert settings.jwt_algorithm == "RS256"
     assert settings.rate_limit_rpm == 120
     assert settings.auth_enabled is True

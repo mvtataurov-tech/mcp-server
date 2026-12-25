@@ -2,13 +2,13 @@
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: mcp-gateway
+  name: mcp-server
   labels:
-    app.kubernetes.io/name: mcp-gateway
+    app.kubernetes.io/name: mcp-server
     app.kubernetes.io/instance: {{ .Release.Name }}
 spec:
   minAvailable: {{ .Values.pdb.minAvailable }}
   selector:
     matchLabels:
-      app: mcp-gateway
+      app: mcp-server
 {{- end }}
