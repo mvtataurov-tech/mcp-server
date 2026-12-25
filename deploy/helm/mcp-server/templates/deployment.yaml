@@ -1,16 +1,16 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: mcp-gateway
+  name: mcp-server
   labels:
-    app: mcp-gateway
-    app.kubernetes.io/name: mcp-gateway
+    app: mcp-server
+    app.kubernetes.io/name: mcp-server
     app.kubernetes.io/instance: {{ .Release.Name }}
 spec:
   replicas: {{ .Values.replicaCount }}
   selector:
     matchLabels:
-      app: mcp-gateway
+      app: mcp-server
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -19,8 +19,8 @@ spec:
   template:
     metadata:
       labels:
-        app: mcp-gateway
-        app.kubernetes.io/name: mcp-gateway
+        app: mcp-server
+        app.kubernetes.io/name: mcp-server
     spec:
       # токен ServiceAccount шлюзу не нужен (API Kubernetes не используется).
       automountServiceAccountToken: false
@@ -32,7 +32,7 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: mcp-gateway
+        - name: mcp-server
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
@@ -40,13 +40,13 @@ spec:
               containerPort: 8080
           envFrom:
             - configMapRef:
-                name: mcp-gateway-config
+                name: mcp-server-config
             - secretRef:
-                name: mcp-gateway-secrets
+                name: mcp-server-secrets
                 optional: true   # dev-кластер без token exchange стартует
           volumeMounts:
             - name: services-config
-              mountPath: /etc/mcp-gateway
+              mountPath: /etc/mcp-server
               readOnly: true
             - name: tmp
               mountPath: /tmp
@@ -79,7 +79,7 @@ spec:
       volumes:
         - name: services-config
           configMap:
-            name: mcp-gateway-services
+            name: mcp-server-services
             optional: true   # без servicesConfig — пустой каталог, не падение
         - name: tmp
           emptyDir: {}

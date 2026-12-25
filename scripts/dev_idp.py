@@ -6,7 +6,7 @@
   POST /token       — token endpoint: grant_type=token-exchange (RFC 8693 stub)
                       и client_credentials; выдаёт JWT с aud=<запрошенный>;
   GET  /dev/token   — минт ВХОДЯЩЕГО токена для curl/smoke:
-                      ?sub=user-42&client_id=agent-x&scopes=mcp.invoke&aud=mcp-gateway
+                      ?sub=user-42&client_id=agent-x&scopes=mcp.invoke&aud=mcp-server
 
 Запуск:  uv run python scripts/dev_idp.py [--port 8090]
 Секретов нет: ключ генерируется в памяти процесса, kid фиксированный.
@@ -134,7 +134,7 @@ def make_handler(idp: DevIdP) -> type[BaseHTTPRequestHandler]:
                 params = dict(urllib.parse.parse_qsl(parsed.query))
                 scopes = [s for s in params.get("scopes", "mcp.invoke").split(",") if s]
                 token = idp.mint(
-                    audience=params.get("aud", "mcp-gateway"),
+                    audience=params.get("aud", "mcp-server"),
                     scopes=scopes,
                     sub=params.get("sub", "dev-user"),
                     client_id=params.get("client_id"),

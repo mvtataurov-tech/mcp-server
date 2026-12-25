@@ -83,7 +83,7 @@ make dev-service NAME=customers PORT=8082
 MCP_AUTH_ENABLED=true \
 MCP_OIDC_ISSUER_URL=http://localhost:8090 \
 MCP_OIDC_JWKS_URL=http://localhost:8090/jwks.json \
-MCP_RESOURCE_AUDIENCE=mcp-gateway \
+MCP_RESOURCE_AUDIENCE=mcp-server \
 MCP_TOKEN_EXCHANGE_URL=http://localhost:8090/token \
 MCP_TOKEN_EXCHANGE_CLIENT_ID=dev-gateway \
 MCP_TOKEN_EXCHANGE_CLIENT_SECRET=dev-only-secret \
@@ -154,9 +154,9 @@ MCP_TOKEN_EXCHANGE_CLIENT_SECRET='<из Vault/K8s>' \
 Ручная проверка после деплоя:
 
 ```bash
-kubectl -n mcp-gateway get pods,deploy,svc
+kubectl -n mcp-server get pods,deploy,svc
 curl -s https://<ingress>/health                      # или port-forward:
-kubectl -n mcp-gateway port-forward svc/mcp-gateway 8080:80 &
+kubectl -n mcp-server port-forward svc/mcp-server 8080:80 &
 curl -s localhost:8080/ready                          # {"status":"ready"}
 
 # 401 без токена (auth включён в ConfigMap):
@@ -164,7 +164,7 @@ curl -s -o /dev/null -w '%{http_code}\n' localhost:8080/mcp \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 
-# С реальным токеном IdP (aud=mcp-gateway) — tools/call whoami.
+# С реальным токеном IdP (aud=mcp-server) — tools/call whoami.
 ```
 
 Перед деплоем подкрутить `deploy/k8s/01-configmap.yaml` (issuer/JWKS/Redis)

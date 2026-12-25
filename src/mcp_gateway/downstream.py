@@ -30,6 +30,7 @@ fastmcp не превращал gateway в silent passthrough без Bearer.
 
 import hashlib
 import importlib
+import json
 import logging
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar, Token
@@ -307,7 +308,7 @@ def _current_access_token() -> Any | None:
     return _token_from_starlette_request()
 
 
-_RESERVED_KEY_PREFIXES = ("sub:", "ip:", "cid:")
+_RESERVED_KEY_PREFIXES = ("sub:", "ip:", "cid:", "pair:")
 
 
 def _safe_client_key(client_id: str) -> str:
@@ -328,6 +329,10 @@ def _safe_client_key(client_id: str) -> str:
 def resolve_caller_key(access: Any) -> str | None:
     """Ключ rate-limiter'а вызывающего: client_id → sub claim → IP запроса.
 
+    Если токен несёт и ``client_id``, и отличный от него ``sub`` (токен,
+    обменянный общим клиентом вроде mcp-gateway), квота считается на пару:
+    иначе все пользователи клиента делят один бакет.
+
     FIX(S2): вместо глобального fallback "anonymous" — общий бакет позволял
     одному атакующему исчерпать квоту всех. Префиксы (``sub:``/``ip:``)
     неймспейсят источник identity, чтобы разные субъекты не коллидировали.
@@ -342,9 +347,11 @@ def resolve_caller_key(access: Any) -> str | None:
     """
     claims = getattr(access, "claims", None) or {}
     client_id = str(getattr(access, "client_id", None) or "")
-    if client_id and client_id not in _PLACEHOLDER_CLIENT_IDS:
-        return _safe_client_key(client_id)
     sub = claims.get("sub") if hasattr(claims, "get") else None
+    if client_id and client_id not in _PLACEHOLDER_CLIENT_IDS:
+        if sub and str(sub) != client_id:
+            return f"pair:{json.dumps([client_id, str(sub)])}"
+        return _safe_client_key(client_id)
     if sub:
         return f"sub:{sub}"
     ip = get_current_client_ip()

@@ -35,7 +35,7 @@ from fastmcp import FastMCP
 from .downstream import make_service_client
 from .namespacing import prepare_service_spec, sanitize_tool_name
 from .resilience import CircuitBreaker, CircuitBreakerRegistry, retry_async
-from .route_maps import build_service_route_maps
+from .route_maps import build_service_route_maps, mark_read_only
 from .service_policy import ServicePolicy
 from .spec_loader import (
     SpecCache,
@@ -199,6 +199,7 @@ def create_service_server(
         client=client,
         name=f"{policy.name}-svc",
         route_maps=build_service_route_maps(policy),
+        mcp_component_fn=mark_read_only,
     )
 
 

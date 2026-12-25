@@ -1,11 +1,11 @@
-# Default values for mcp-gateway.
+# Default values for mcp-server.
 # Redis-free baseline: redis.enabled=false, backends memory/local —
 # REDIS_URL не задаётся и /ready его не проверяет (docs/state-backends.md).
 
 replicaCount: 2
 
 image:
-  repository: ghcr.io/mvtataurov-tech/mcp-gateway
+  repository: ghcr.io/mvtataurov-tech/mcp-server
   # пусто → .Chart.AppVersion (без плавающего :latest);
   # для production закрепляйте tag или digest явно.
   tag: ""
@@ -52,12 +52,12 @@ redis:
 oidc:
   issuerUrl: https://idp.internal/realms/main
   jwksUrl: https://idp.internal/realms/main/protocol/openid-connect/certs
-  audience: mcp-gateway
+  audience: mcp-server
   jwtAlgorithm: RS256
   requiredScopes: ""
 
-# Путь к services.yaml внутри pod'а (ConfigMap mcp-gateway-services ниже).
-servicesConfigPath: /etc/mcp-gateway/services.yaml
+# Путь к services.yaml внутри pod'а (ConfigMap mcp-server-services ниже).
+servicesConfigPath: /etc/mcp-server/services.yaml
 
 # Содержимое services.yaml per-service политик; пусто → ConfigMap не рендерится,
 # volume монтируется optional (gateway стартует без сервисных политик).

@@ -310,7 +310,7 @@ _default_cache: SpecCache | None = None
 
 def get_spec_cache() -> SpecCache:
     """Process-wide singleton кэша спеков (ленивое создание)."""
-    global _default_cache  # noqa: PLW0603 — module-level singleton по контракту
+    global _default_cache  # module-level singleton по контракту
     if _default_cache is None:
         _default_cache = SpecCache()
     return _default_cache
@@ -342,7 +342,7 @@ def install_sighup_handler(cache: SpecCache | None = None, *, force: bool = Fals
     if not force and marker in _installed_signal_caches:
         return True
 
-    def _on_sighup(signum: int, frame: Any) -> None:  # noqa: ANN001 — сигнатура signal
+    def _on_sighup(signum: int, frame: Any) -> None:  # сигнатура signal
         removed = target.invalidate()
         logger.info("SIGHUP получен: кэш спецификаций инвалидирован (%d записей)", removed)
 
@@ -366,11 +366,7 @@ async def check_spec_files(cache: SpecCache | None = None) -> list[str]:
     changed: list[str] = []
     for key, entry in list(target.entries.items()):
         current = file_fingerprint(key)
-        if (
-            current is not None
-            and entry.fingerprint is not None
-            and current != entry.fingerprint
-        ):
+        if current is not None and entry.fingerprint is not None and current != entry.fingerprint:
             target.invalidate(key)
             changed.append(key)
             logger.info("Спека %s изменилась на диске — запись кэша инвалидирована", key)

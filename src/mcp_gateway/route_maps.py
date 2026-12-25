@@ -15,8 +15,9 @@
 
 import re
 
-from fastmcp.server.providers.openapi import MCPType, RouteMap
-from fastmcp.utilities.openapi.models import HttpMethod
+from fastmcp.server.providers.openapi import MCPType, OpenAPITool, RouteMap
+from fastmcp.utilities.openapi.models import HttpMethod, HTTPRoute
+from mcp.types import ToolAnnotations
 
 from .service_policy import ServicePolicy
 
@@ -72,3 +73,14 @@ def build_service_route_maps(policy: ServicePolicy) -> list[RouteMap]:
         RouteMap(tags={"agent"}, mcp_type=MCPType.TOOL),
         RouteMap(pattern=r".*", mcp_type=MCPType.EXCLUDE),
     ]
+
+
+_READ_METHODS = frozenset({"GET", "HEAD"})
+# Для шлюза: такому инструменту достаточно read-scopes.
+READ_ONLY = ToolAnnotations(readOnlyHint=True)
+
+
+def mark_read_only(route: HTTPRoute, component: object) -> None:
+    """``mcp_component_fn`` для from_openapi: GET/HEAD-инструменты — только чтение."""
+    if isinstance(component, OpenAPITool) and route.method.upper() in _READ_METHODS:
+        component.annotations = READ_ONLY

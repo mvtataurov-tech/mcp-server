@@ -180,7 +180,7 @@ curl -X POST http://localhost:8080/upload \
 | `MCP_AUTH_ENABLED` | `true` | Защита `/mcp` |
 | `MCP_OIDC_ISSUER_URL` | — | Ожидаемый `iss` (обязателен при заданном JWKS) |
 | `MCP_OIDC_JWKS_URL` | — | JWKS IdP |
-| `MCP_RESOURCE_AUDIENCE` | `mcp-gateway` | Ожидаемый `aud` |
+| `MCP_RESOURCE_AUDIENCE` | `mcp-server` | Ожидаемый `aud` |
 | `MCP_JWT_ALGORITHM` | `RS256` | Алгоритм подписи; разрешены RS*/ES*, `none` и HS* запрещены |
 | `MCP_JWT_LEEWAY` | `10` | Допуск расхождения часов, с |
 | `MCP_JWT_REQUIRED_TYP` | — | Требуемое значение `typ`, например `at+jwt` |
@@ -254,7 +254,7 @@ CI (`.github/workflows/ci.yml`): ruff, black, mypy strict, тесты, сбор�
 │   ├── shaping.py, errors.py, health.py, metrics.py
 ├── scripts/               # test, build, deploy, dev IdP, мок-сервисы, smoke, check_auth_flow
 ├── deploy/k8s/            # манифесты Kubernetes
-├── deploy/helm/mcp-gateway/  # Helm-чарт
+├── deploy/helm/mcp-server/  # Helm-чарт
 ├── examples/              # политики для локального smoke
 ├── tests/                 # тесты
 ├── docs/                  # документация

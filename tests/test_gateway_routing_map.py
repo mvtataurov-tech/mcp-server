@@ -76,8 +76,8 @@ async def test_routing_map_tool_registered_with_gateway_tag(
 ) -> None:
     """Инструмент зарегистрирован и помечен тегом gateway-internal (фильтр шлюза)."""
     tools, mcp = _make_tools(fixture_spec)
-    registered = await mcp.get_tools()
-    tool = registered["get_gateway_routing_map"]
+    tool = await mcp.get_tool("get_gateway_routing_map")
+    assert tool is not None
     assert GATEWAY_INTERNAL_TAG in tool.tags
     # Вызов инструмента == чистая функция по тому же индексу.
     result = await tools.routing_map()

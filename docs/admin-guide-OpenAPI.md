@@ -249,7 +249,7 @@ components:
 **Шаг 1.** Создайте ConfigMap из локального файла спецификации:
 
 ```bash
-kubectl -n mcp-gateway create configmap mcp-gateway-specs \
+kubectl -n mcp-server create configmap mcp-server-specs \
   --from-file=orders.yaml=./specs/orders.openapi.yaml \
   --from-file=billing.yaml=./specs/billing.openapi.yaml \
   --dry-run=client -o yaml | kubectl apply -f -
@@ -267,7 +267,7 @@ spec:
       # ...
       volumeMounts:
         - name: specs
-          mountPath: /etc/mcp-gateway/specs   # ⚠️ НЕ /etc/mcp-gateway — там services.yaml
+          mountPath: /etc/mcp-server/specs   # ⚠️ НЕ /etc/mcp-server — там services.yaml
           readOnly: true
   volumes:
     - name: specs
@@ -278,7 +278,7 @@ spec:
 **Шаг 3.** В `services.yaml` укажите путь:
 
 ```yaml
-spec_path: /etc/mcp-gateway/specs/orders.yaml
+spec_path: /etc/mcp-server/specs/orders.yaml
 ```
 
 ### Вариант Б: Через HTTPS URL (удобно для Helm и быстрой итерации)
@@ -303,14 +303,14 @@ MCP_ALLOWED_HOSTS: "specs.internal.example,orders.internal.example,idp.internal"
 
 ## 4. Настройка политик сервиса (`services.yaml`)
 
-Добавьте новый сервис в ConfigMap `mcp-gateway-services` (файл `deploy/k8s/02-services-configmap.yaml`):
+Добавьте новый сервис в ConfigMap `mcp-server-services` (файл `deploy/k8s/02-services-configmap.yaml`):
 
 ```yaml
 services:
   - name: orders                          # Уникальное имя → префикс инструментов: orders_*
     base_url: https://orders.internal.example
     audience: api://orders                # audience обменного токена (RFC 8693)
-    spec_path: /etc/mcp-gateway/specs/orders.yaml
+    spec_path: /etc/mcp-server/specs/orders.yaml
     # spec_url: https://specs.internal/orders.yaml  # альтернатива spec_path
 
     scopes_read:  [orders.read]           # Scopes для GET/HEAD
@@ -348,22 +348,22 @@ services:
 
 ```bash
 # 1. Обновить ConfigMap с политиками сервисов
-kubectl -n mcp-gateway apply -f deploy/k8s/02-services-configmap.yaml
+kubectl -n mcp-server apply -f deploy/k8s/02-services-configmap.yaml
 
 # 2. Обновить ConfigMap со спецификациями (если меняли)
-kubectl -n mcp-gateway apply -f deploy/k8s/specs-configmap.yaml
+kubectl -n mcp-server apply -f deploy/k8s/specs-configmap.yaml
 
 # 3. Безопасный rolling restart (без простоев благодаря maxUnavailable: 0)
-kubectl -n mcp-gateway rollout restart deployment/mcp-gateway
+kubectl -n mcp-server rollout restart deployment/mcp-server
 
 # 4. Дождаться завершения rollout
-kubectl -n mcp-gateway rollout status deployment/mcp-gateway --timeout=180s
+kubectl -n mcp-server rollout status deployment/mcp-server --timeout=180s
 ```
 
 ### Для Helm
 
 ```bash
-helm upgrade --install mcp-gateway deploy/helm/mcp-gateway \
+helm upgrade --install mcp-server deploy/helm/mcp-server \
   --namespace mcp-gateway \
   --set image.tag=v0.3.0 \
   --set-file servicesConfig=services.yaml
@@ -378,12 +378,12 @@ helm upgrade --install mcp-gateway deploy/helm/mcp-gateway \
 ### 6.1. Проверка логов
 
 ```bash
-kubectl -n mcp-gateway logs deploy/mcp-gateway --tail=100 | grep -i "orders"
+kubectl -n mcp-server logs deploy/mcp-server --tail=100 | grep -i "orders"
 ```
 
 **Ожидаемые записи:**
 ```
-INFO  spec_loader: Спека сервиса orders загружена из /etc/mcp-gateway/specs/orders.yaml
+INFO  spec_loader: Спека сервиса orders загружена из /etc/mcp-server/specs/orders.yaml
 INFO  services_server: Сервис orders смонтирован, инструментов: 2
 ```
 
@@ -396,7 +396,7 @@ WARN  route_maps: Пропущено 1 операций без тега agent
 ### 6.2. Проверка эндпоинта готовности
 
 ```bash
-kubectl -n mcp-gateway port-forward svc/mcp-gateway 8080:80 &
+kubectl -n mcp-server port-forward svc/mcp-server 8080:80 &
 
 curl -s localhost:8080/ready | jq .
 ```
@@ -410,7 +410,7 @@ curl -s localhost:8080/ready | jq .
 
 ### 6.3. Проверка списка инструментов
 
-Получите валидный Bearer-токен от IdP (с `aud=mcp-gateway` и scope из `MCP_REQUIRED_SCOPES`):
+Получите валидный Bearer-токен от IdP (с `aud=mcp-server` и scope из `MCP_REQUIRED_SCOPES`):
 
 ```bash
 TOKEN="<ваш_токен_от_idp>"

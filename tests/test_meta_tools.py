@@ -67,9 +67,7 @@ async def test_search_returns_compact_format(
     assert not ({"operation_id", "method", "path", "summary", "tags"} & set(first))
 
 
-async def test_search_required_params(
-    fixture_spec: dict[str, Any], users_handler: Handler
-) -> None:
+async def test_search_required_params(fixture_spec: dict[str, Any], users_handler: Handler) -> None:
     """required_params: обязательные path/query-параметры + required-поля тела."""
     tools, _ = _make_tools(fixture_spec, users_handler)
     by_name = {r["tool_name"]: r for r in await tools.search("user")}
@@ -85,9 +83,9 @@ async def test_search_required_params(
 async def test_search_service_filter(fixture_spec: dict[str, Any], users_handler: Handler) -> None:
     tools, _ = _make_tools(fixture_spec, users_handler)
     results = await tools.search("order", service="orders")
-    assert [r["tool_name"] for r in results] == [
-        "searchOrders"
-    ], "searchOrders должен найтись по сервису orders"
+    assert [r["tool_name"] for r in results] == ["searchOrders"], (
+        "searchOrders должен найтись по сервису orders"
+    )
 
 
 async def test_search_no_match_returns_hint_with_categories(

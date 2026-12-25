@@ -1,12 +1,12 @@
-# Не-секретные настройки mcp-gateway (все значения — плейсхолдеры под окружение;
-# секреты вынесены в Secret mcp-gateway-secrets, который создаёт scripts/deploy.sh).
+# Не-секретные настройки mcp-server (все значения — плейсхолдеры под окружение;
+# секреты вынесены в Secret mcp-server-secrets, который создаёт scripts/deploy.sh).
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: mcp-gateway-config
-  namespace: mcp-gateway
+  name: mcp-server-config
+  namespace: mcp-server
   labels:
-    app.kubernetes.io/name: mcp-gateway
+    app.kubernetes.io/name: mcp-server
 data:
   MCP_HOST: "0.0.0.0"
   MCP_PORT: "8080"
@@ -16,11 +16,11 @@ data:
   MCP_AUTH_ENABLED: "true"
   MCP_OIDC_ISSUER_URL: "https://idp.internal/realms/main"
   MCP_OIDC_JWKS_URL: "https://idp.internal/realms/main/protocol/openid-connect/certs"
-  MCP_RESOURCE_AUDIENCE: "mcp-gateway"
+  MCP_RESOURCE_AUDIENCE: "mcp-server"
   MCP_JWT_ALGORITHM: "RS256"
 
-  # --- Per-service политики (файл монтируется из mcp-gateway-services) ---
-  MCP_SERVICES_CONFIG_PATH: "/etc/mcp-gateway/services.yaml"
+  # --- Per-service политики (файл монтируется из mcp-server-services) ---
+  MCP_SERVICES_CONFIG_PATH: "/etc/mcp-server/services.yaml"
 
   # --- Legacy single-spec: auth-пайплайн invoke_operation ---
   # Audience обменного токена legacy-сервиса; без неё при настроенном exchange
@@ -43,7 +43,7 @@ data:
   MCP_RATE_LIMIT_ON_ERROR: "fail_closed"
   # MCP_REDIS_URL — только если какой-то backend переключён на redis
   # (backend=redis без URL — fail fast на старте, silent fallback нет):
-  # MCP_REDIS_URL: "redis://redis.mcp-gateway.svc.cluster.local:6379/0"
+  # MCP_REDIS_URL: "redis://redis.mcp-server.svc.cluster.local:6379/0"
 
   # --- Readiness ---
   # Не раскрывать тексты исключений в /ready; open-breaker только перечисленных
@@ -56,4 +56,4 @@ data:
   MCP_DEFAULT_LIST_LIMIT: "20"
   MCP_REQUEST_TIMEOUT: "30.0"
 # Token exchange URL/client_id — тоже не секрет, но лежат рядом с secret'ом:
-#   kubectl -n mcp-gateway create configmap … или добавьте ключ сюда.
+#   kubectl -n mcp-server create configmap … или добавьте ключ сюда.

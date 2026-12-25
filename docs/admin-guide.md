@@ -20,7 +20,7 @@
 | Что | Требование |
 | --- | --- |
 | Кластер | Kubernetes с `kubectl` и доступом к namespace шлюза. Для Helm — Helm 3 |
-| Образ | Собранный образ в реестре (`bash scripts/build.sh --push`) или готовый из `ghcr.io/mvtataurov-tech/mcp-gateway` |
+| Образ | Собранный образ в реестре (`bash scripts/build.sh --push`) или готовый из `ghcr.io/mvtataurov-tech/mcp-server` |
 | IdP | JWKS-адрес, issuer, token endpoint с grant `token-exchange` (RFC 8693) |
 | Клиент IdP для шлюза | Confidential-клиент с правом token exchange, `client_id` и `client_secret` |
 | Ресурсы IdP | Для каждого сервиса зарегистрирована audience (например, `api://billing`), клиенту шлюза разрешён обмен на неё |
@@ -30,7 +30,7 @@
 ### Настройка IdP
 
 1. Опубликуйте JWKS и укажите issuer, который попадает в `iss` токенов.
-2. Токены агентов выпускайте с `aud=mcp-gateway` (значение `MCP_RESOURCE_AUDIENCE`) и хотя бы одним scope из `MCP_REQUIRED_SCOPES`, например `mcp.invoke`.
+2. Токены агентов выпускайте с `aud=mcp-server` (значение `MCP_RESOURCE_AUDIENCE`) и хотя бы одним scope из `MCP_REQUIRED_SCOPES`, например `mcp.invoke`.
 3. Создайте клиента шлюза, включите для него grant `token-exchange` и аутентификацию `client_secret_basic` (или `client_secret_post`).
 4. Для каждого сервиса разрешите клиенту шлюза обмен на audience сервиса и выдачу scopes из `scopes_read` и `scopes_write`.
 5. Обменный токен должен сохранять `sub` или `client_id` пользователя: по ним сервис видит, чей это вызов.
@@ -42,7 +42,7 @@
 Секреты хранятся только в Kubernetes Secret или в переменных окружения CI. В ConfigMap, образе и git их быть не должно.
 
 ```bash
-kubectl -n mcp-gateway create secret generic mcp-gateway-secrets \
+kubectl -n mcp-server create secret generic mcp-server-secrets \
   --from-literal=MCP_TOKEN_EXCHANGE_URL='https://idp.internal/realms/main/protocol/openid-connect/token' \
   --from-literal=MCP_TOKEN_EXCHANGE_CLIENT_ID='mcp-gateway' \
   --from-literal=MCP_TOKEN_EXCHANGE_CLIENT_SECRET='<секрет клиента>'
@@ -52,7 +52,7 @@ kubectl -n mcp-gateway create secret generic mcp-gateway-secrets \
 
 ## Деплой в Kubernetes
 
-Доступны два способа: манифесты `deploy/k8s/` со скриптом `scripts/deploy.sh` и Helm-чарт `deploy/helm/mcp-gateway`. Оба дают одинаковую конфигурацию: 2 реплики, непривилегированный пользователь, `readOnlyRootFilesystem`, probes `/health` и `/ready`, rolling update без недоступности.
+Доступны два способа: манифесты `deploy/k8s/` со скриптом `scripts/deploy.sh` и Helm-чарт `deploy/helm/mcp-server`. Оба дают одинаковую конфигурацию: 2 реплики, непривилегированный пользователь, `readOnlyRootFilesystem`, probes `/health` и `/ready`, rolling update без недоступности.
 
 ### Шаг 1. Настройте конфигурацию
 
@@ -62,16 +62,16 @@ kubectl -n mcp-gateway create secret generic mcp-gateway-secrets \
 | --- | --- |
 | `MCP_OIDC_ISSUER_URL` | issuer IdP, без завершающего `/`, если IdP его не добавляет в `iss` |
 | `MCP_OIDC_JWKS_URL` | адрес JWKS |
-| `MCP_RESOURCE_AUDIENCE` | audience входящих токенов (по умолчанию `mcp-gateway`) |
+| `MCP_RESOURCE_AUDIENCE` | audience входящих токенов (по умолчанию `mcp-server`) |
 | `MCP_REQUIRED_SCOPES` | scopes, один из которых обязателен для вызова tools |
-| `MCP_SERVICES_CONFIG_PATH` | путь к `services.yaml` внутри pod'а (`/etc/mcp-gateway/services.yaml`) |
+| `MCP_SERVICES_CONFIG_PATH` | путь к `services.yaml` внутри pod'а (`/etc/mcp-server/services.yaml`) |
 | `MCP_TRUST_PROXY_HEADERS`, `MCP_TRUSTED_PROXIES` | при работе за ingress: доверенные адреса прокси (IP или CIDR) |
 | `MCP_READY_REQUIRED_SERVICES` | критичные сервисы для `/ready`; при нескольких сервисах задайте явно |
 | `MCP_METRICS_TOKEN` | токен для `/metrics` (лучше в Secret) |
 
 Полный список настроек с назначением каждой — в разделе [«Параметры запуска»](#параметры-запуска). Образец значений — [`.env.example`](../.env.example).
 
-Политики сервисов описываются в `services.yaml` (ConfigMap `mcp-gateway-services`). Формат и добавление сервиса — в разделе [«Импорт спецификации API»](#импорт-спецификации-api).
+Политики сервисов описываются в `services.yaml` (ConfigMap `mcp-server-services`). Формат и добавление сервиса — в разделе [«Импорт спецификации API»](#импорт-спецификации-api).
 
 ### Шаг 2а. Деплой манифестами
 
@@ -82,13 +82,13 @@ bash scripts/build.sh --push
 # применить манифесты, создать Secret из env, обновить образ, дождаться rollout
 MCP_TOKEN_EXCHANGE_CLIENT_SECRET='<секрет>' \
 MCP_TOKEN_EXCHANGE_CLIENT_ID='mcp-gateway' \
-IMAGE=ghcr.io/mvtataurov-tech/mcp-gateway:<тег> \
+IMAGE=ghcr.io/mvtataurov-tech/mcp-server:<тег> \
   bash scripts/deploy.sh
 ```
 
 Скрипт выполняет шаги: создаёт namespace при отсутствии, применяет `deploy/k8s/0*.yaml`, создаёт Secret из переменных окружения, подставляет образ, ждёт `rollout status` (180 с) и проверяет `/health` и `/ready` внутри pod'а. Скрипт создаёт в Secret только `MCP_TOKEN_EXCHANGE_CLIENT_ID` и `MCP_TOKEN_EXCHANGE_CLIENT_SECRET`; `MCP_TOKEN_EXCHANGE_URL` добавьте в ConfigMap `01-configmap.yaml` или в Secret.
 
-Переменные скрипта: `K8S_NAMESPACE` (по умолчанию `mcp-gateway`), `DEPLOYMENT`, `CONTAINER`, `ROLLOUT_TIMEOUT`, `SMOKE_URL` (проверка по внешнему адресу).
+Переменные скрипта: `K8S_NAMESPACE` (по умолчанию `mcp-server`), `DEPLOYMENT`, `CONTAINER`, `ROLLOUT_TIMEOUT`, `SMOKE_URL` (проверка по внешнему адресу).
 
 | Манифест | Роль |
 | --- | --- |
@@ -102,10 +102,10 @@ IMAGE=ghcr.io/mvtataurov-tech/mcp-gateway:<тег> \
 ### Шаг 2б. Деплой Helm
 
 ```bash
-kubectl create namespace mcp-gateway
+kubectl create namespace mcp-server
 # Secret с token exchange создаётся заранее (см. «Секреты»)
 
-helm upgrade --install mcp-gateway deploy/helm/mcp-gateway \
+helm upgrade --install mcp-server deploy/helm/mcp-server \
   --namespace mcp-gateway \
   --set image.tag=<тег> \
   --set oidc.issuerUrl=https://idp.internal/realms/main \
@@ -120,13 +120,13 @@ helm upgrade --install mcp-gateway deploy/helm/mcp-gateway \
 Спека должна быть доступна шлюзу по пути из `spec_path` или по адресу из `spec_url`. Варианты:
 
 - `spec_url`: шлюз скачивает спеку при старте (https и хост из `MCP_ALLOWED_HOSTS`). Самый простой путь для Helm.
-- `spec_path` и ConfigMap: каждая спека — файл в ConfigMap `mcp-gateway-specs`, смонтированном в `/etc/mcp-gateway/specs/`. Размер ConfigMap не больше 1 МиБ.
+- `spec_path` и ConfigMap: каждая спека — файл в ConfigMap `mcp-server-specs`, смонтированном в `/etc/mcp-server/specs/`. Размер ConfigMap не больше 1 МиБ.
 - `spec_path` и свой образ: спеки копируются в образ на этапе сборки.
 
 Пример для манифестов (добавьте в `03-deployment.yaml`):
 
 ```bash
-kubectl -n mcp-gateway create configmap mcp-gateway-specs \
+kubectl -n mcp-server create configmap mcp-server-specs \
   --from-file=orders.yaml=specs/orders.openapi.yaml \
   --from-file=customers.yaml=specs/customers.openapi.yaml
 ```
@@ -134,7 +134,7 @@ kubectl -n mcp-gateway create configmap mcp-gateway-specs \
 ```yaml
 # volumeMounts контейнера
 - name: specs
-  mountPath: /etc/mcp-gateway/specs
+  mountPath: /etc/mcp-server/specs
   readOnly: true
 # volumes pod'а
 - name: specs
@@ -142,13 +142,13 @@ kubectl -n mcp-gateway create configmap mcp-gateway-specs \
     name: mcp-gateway-specs
 ```
 
-В чарте Helm такого тома нет: используйте `spec_url` или добавьте том в шаблон `deployment.yaml`. Не монтируйте том поверх `/etc/mcp-gateway`: там лежит `services.yaml`.
+В чарте Helm такого тома нет: используйте `spec_url` или добавьте том в шаблон `deployment.yaml`. Не монтируйте том поверх `/etc/mcp-server`: там лежит `services.yaml`.
 
 ### Шаг 4. Проверьте деплой
 
 ```bash
-kubectl -n mcp-gateway get pods,deploy,svc
-kubectl -n mcp-gateway port-forward svc/mcp-gateway 8080:80 &
+kubectl -n mcp-server get pods,deploy,svc
+kubectl -n mcp-server port-forward svc/mcp-server 8080:80 &
 
 curl -s localhost:8080/health          # {"status":"ok"}
 curl -s localhost:8080/ready           # {"status":"ready"}
@@ -158,13 +158,13 @@ curl -s -o /dev/null -w '%{http_code}\n' localhost:8080/mcp \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 
-# с токеном IdP (aud=mcp-gateway): должны вернуться whoami, list_services и инструменты сервисов
+# с токеном IdP (aud=mcp-server): должны вернуться whoami, list_services и инструменты сервисов
 curl -s localhost:8080/mcp -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 ```
 
-Если `/ready` отвечает 503, смотрите [расшифровку](#ответы-ready) и логи (`kubectl -n mcp-gateway logs deploy/mcp-gateway`).
+Если `/ready` отвечает 503, смотрите [расшифровку](#ответы-ready) и логи (`kubectl -n mcp-server logs deploy/mcp-server`).
 
 ### Включение Redis (по необязательному выбору)
 
@@ -217,7 +217,7 @@ Redis нужен, когда требуется общий кэш токенов
 | `MCP_AUTH_ENABLED` | `true` | Защита `/mcp` | Проверку токена вызывающего; при `false` эндпоинт открыт без аутентификации |
 | `MCP_OIDC_ISSUER_URL` | — | Ожидаемый `iss` (обязателен при заданном JWKS) | Какой издатель токенов считается доверенным |
 | `MCP_OIDC_JWKS_URL` | — | JWKS IdP | Откуда шлюз берёт публичные ключи для проверки подписи токенов |
-| `MCP_RESOURCE_AUDIENCE` | `mcp-gateway` | Ожидаемый `aud` | Для какого ресурса должен быть выпущен входящий токен; токены для других адресатов отклоняются |
+| `MCP_RESOURCE_AUDIENCE` | `mcp-server` | Ожидаемый `aud` | Для какого ресурса должен быть выпущен входящий токен; токены для других адресатов отклоняются |
 | `MCP_JWT_ALGORITHM` | `RS256` | Алгоритм подписи; разрешены RS*/ES*, `none` и HS* запрещены | Алгоритм проверки подписи токена (защита от подмены алгоритма) |
 | `MCP_JWT_LEEWAY` | `10` | Допуск расхождения часов, с | Допустимая разница часов шлюза и IdP при проверке `exp` и `nbf` |
 | `MCP_JWT_REQUIRED_TYP` | — | Требуемое значение `typ`, например `at+jwt` | Тип токена в заголовке JWT; отсекает токены другого назначения (например, ID-токены) |
@@ -285,7 +285,7 @@ Redis нужен, когда требуется общий кэш токенов
      - name: crm                           # уникальное имя, становится префиксом инструментов
        base_url: https://crm.internal.example
        audience: api://crm                 # audience обменного токена
-       spec_path: /etc/mcp-gateway/specs/crm.yaml   # или spec_url: https://…
+       spec_path: /etc/mcp-server/specs/crm.yaml   # или spec_url: https://…
        scopes_read: [crm.read]             # для GET/HEAD
        scopes_write: [crm.write]           # для остальных методов
        api_version: "2024-11-01"           # необязательно: заголовок X-API-Version
@@ -304,8 +304,8 @@ Redis нужен, когда требуется общий кэш токенов
 6. Обновите ConfigMap и перезапустите шлюз:
 
    ```bash
-   kubectl -n mcp-gateway apply -f deploy/k8s/02-services-configmap.yaml
-   kubectl -n mcp-gateway rollout restart deployment/mcp-gateway
+   kubectl -n mcp-server apply -f deploy/k8s/02-services-configmap.yaml
+   kubectl -n mcp-server rollout restart deployment/mcp-server
    ```
 
    Для Helm повторите `helm upgrade` с обновлённым `--set-file servicesConfig=services.yaml`.
@@ -532,11 +532,11 @@ Meta-tools и billing-tools возвращают словарь `{"error": "<к�
 
 ```bash
 # обновление образа
-kubectl -n mcp-gateway set image deployment/mcp-gateway mcp-gateway=ghcr.io/mvtataurov-tech/mcp-gateway:<новый тег>
-kubectl -n mcp-gateway rollout status deployment/mcp-gateway --timeout=180s
+kubectl -n mcp-server set image deployment/mcp-server mcp-server=ghcr.io/mvtataurov-tech/mcp-server:<новый тег>
+kubectl -n mcp-server rollout status deployment/mcp-server --timeout=180s
 
 # откат
-kubectl -n mcp-gateway rollout undo deployment/mcp-gateway
+kubectl -n mcp-server rollout undo deployment/mcp-server
 ```
 
-Для Helm: `helm upgrade` с новым `image.tag` и `helm rollback mcp-gateway`. Rolling update идёт с `maxUnavailable: 0`: новые pod'ы принимают трафик после успешного `/ready`. Релизный процесс: тег `v*` запускает workflow `release.yml` (тесты, публикация образа в ghcr, деплой при `K8S_DEPLOY_ENABLED=true` и наличии secrets `KUBE_CONFIG` и `MCP_TOKEN_EXCHANGE_CLIENT_SECRET`).
+Для Helm: `helm upgrade` с новым `image.tag` и `helm rollback mcp-server`. Rolling update идёт с `maxUnavailable: 0`: новые pod'ы принимают трафик после успешного `/ready`. Релизный процесс: тег `v*` запускает workflow `release.yml` (тесты, публикация образа в ghcr, деплой при `K8S_DEPLOY_ENABLED=true` и наличии secrets `KUBE_CONFIG` и `MCP_TOKEN_EXCHANGE_CLIENT_SECRET`).

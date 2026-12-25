@@ -1,15 +1,15 @@
 # ограничение сетевой поверхности gateway.
-# Ingress — только от ingress-controller и мониторинга; /metrics и /health не
+# Ingress — только от ingress-controller, мониторинга и mcp-gateway; /metrics и /health не
 # должны быть доступны из произвольных подов. Egress — DNS, HTTPS (IdP, сервисы,
 # спеки) и Redis; уточните CIDR/selectors под своё окружение.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: mcp-gateway
+  name: mcp-server
 spec:
   podSelector:
     matchLabels:
-      app: mcp-gateway
+      app: mcp-server
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
@@ -19,6 +19,13 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: monitoring
+        # mcp-gateway (его чарт по умолчанию ставится в namespace mcp-system)
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: mcp-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: mcp-gateway
       ports:
         - port: 8080
           protocol: TCP

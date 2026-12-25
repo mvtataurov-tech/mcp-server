@@ -120,7 +120,7 @@ def test_cache_key_stable_across_rotation() -> None:
 def test_manifests_disable_sa_token() -> None:
     for rel in (
         "deploy/k8s/03-deployment.yaml",
-        "deploy/helm/mcp-gateway/templates/deployment.yaml",
+        "deploy/helm/mcp-server/templates/deployment.yaml",
     ):
         assert "automountServiceAccountToken: false" in (ROOT / rel).read_text()
 
