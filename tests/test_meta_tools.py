@@ -46,35 +46,64 @@ def users_handler() -> Handler:
     return handler
 
 
-# --- search_operations -------------------------------------------------
+# --- search_operations (FIX(compact-search): компактный формат) ---------------
 
 
-async def test_search_ranks_and_limits(
+async def test_search_returns_compact_format(
     fixture_spec: dict[str, Any], users_handler: Handler
 ) -> None:
+    """Компактные записи {tool_name, description, required_params}, не сырой OpenAPI."""
     tools, _ = _make_tools(fixture_spec, users_handler)
     results = await tools.search("user")
     assert 0 < len(results) <= 10
-    ids = [r["operation_id"] for r in results]
+    names = [r["tool_name"] for r in results]
     # listUsers/getUser/createUser/deleteUser содержат "user" в operation_id.
-    assert "listUsers" in ids
-    assert "getUser" in ids
-    # У каждого кандидата есть method/path/summary/tags.
+    assert "listUsers" in names
+    assert "getUser" in names
     first = results[0]
-    assert {"operation_id", "method", "path", "summary", "tags"} <= set(first)
+    # Ровно компактный формат: ни method/path/summary/tags, ни operation_id,
+    # ни каких-либо сырых полей OpenAPI-спеки.
+    assert set(first) == {"tool_name", "description", "required_params"}
+    assert not ({"operation_id", "method", "path", "summary", "tags"} & set(first))
+
+
+async def test_search_required_params(
+    fixture_spec: dict[str, Any], users_handler: Handler
+) -> None:
+    """required_params: обязательные path/query-параметры + required-поля тела."""
+    tools, _ = _make_tools(fixture_spec, users_handler)
+    by_name = {r["tool_name"]: r for r in await tools.search("user")}
+    # getUser: userId — обязательный path-параметр.
+    assert by_name["getUser"]["required_params"] == ["userId"]
+    # listUsers: limit необязателен → пустой список.
+    assert by_name["listUsers"]["required_params"] == []
+    # createUser: required-поля тела UserCreate (name, email).
+    created = {r["tool_name"]: r for r in await tools.search("create user")}["createUser"]
+    assert sorted(created["required_params"]) == ["email", "name"]
 
 
 async def test_search_service_filter(fixture_spec: dict[str, Any], users_handler: Handler) -> None:
     tools, _ = _make_tools(fixture_spec, users_handler)
     results = await tools.search("order", service="orders")
-    assert results, "searchOrders должен найтись по сервису orders"
-    for r in results:
-        assert "orders" in r["tags"] or r["path"].startswith("/orders")
+    assert [r["tool_name"] for r in results] == [
+        "searchOrders"
+    ], "searchOrders должен найтись по сервису orders"
 
 
-async def test_search_no_match(fixture_spec: dict[str, Any], users_handler: Handler) -> None:
+async def test_search_no_match_returns_hint_with_categories(
+    fixture_spec: dict[str, Any], users_handler: Handler
+) -> None:
+    """Негативный сценарий: сообщение с категориями, а не [] и не исключение."""
     tools, _ = _make_tools(fixture_spec, users_handler)
-    assert await tools.search("zzz-ничего-такого") == []
+    results = await tools.search("zzz-ничего-такого")
+    assert len(results) == 1
+    message = results[0]["message"]
+    assert "Операции не найдены" in message
+    assert "Доступные категории:" in message
+    # Категории — теги проиндексированных операций (agent/users/orders).
+    for category in ("agent", "users", "orders"):
+        assert category in message
+    assert "Уточните запрос." in message
 
 
 # --- describe_operation --------------------------------------------------

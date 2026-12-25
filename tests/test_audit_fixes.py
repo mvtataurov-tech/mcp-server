@@ -260,7 +260,9 @@ async def test_n3_excluded_ops_closed_in_meta_tools(fixture_spec: dict[str, Any]
     mcp = FastMCP("n3")
     tools = register_meta_tools(mcp, operations=build_index(fixture_spec), client=client)
     for excluded in ("getMetrics", "rebuildIndex", "healthCheck", "deleteUser"):
-        assert all(r["operation_id"] != excluded for r in await tools.search(""))
+        # FIX(compact-search): компактная выдача поиска ключуется tool_name,
+        # а не operation_id.
+        assert all(r.get("tool_name") != excluded for r in await tools.search(""))
         assert (await tools.describe(excluded))["error"] == "not_found"
         assert (await tools.invoke(excluded, {}))["error"] == "not_found"
 
@@ -475,7 +477,7 @@ async def test_n6_exchange_survives_cache_failure() -> None:
         metrics=metrics,
     )
     # FIX(N6): JWT с sub вместо «слепого» "subj" — иначе _cache_key → None
-    # (cache bypass), мёртвый кэш не дёргается и метрики деградации
+    # (cache bypass), мёртвый кэш ни разу не дёргается и метрики деградации
     # token_cache_errors_total{op=get/set} не инкрементируются.
     token = await client.get_service_token(MOCK_VALID_JWT, "aud", ["read"])
     assert token.access_token == "tok"  # обмен выполнен несмотря на сбой кэша

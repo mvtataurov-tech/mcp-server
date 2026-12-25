@@ -13,6 +13,9 @@ async def main() -> None:
             "search_operations",
             "describe_operation",
             "invoke_operation",
+            # Внутренний инструмент таблицы маршрутизации (тег gateway-internal);
+            # mcp-gateway фильтрует его по тегу при list_tools.
+            "get_gateway_routing_map",
         }
         excluded = {
             "deleteUser",
