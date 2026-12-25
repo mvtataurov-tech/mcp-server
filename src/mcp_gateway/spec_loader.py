@@ -16,8 +16,8 @@ FIX(spec-cache): in-memory кэш разобранных спецификаци�
   * hot reload — не на каждый запрос, а по событию:
       - SIGHUP → install_sighup_handler(cache) инвалидирует кэш целиком
         (``kill -HUP <pid>`` / ``kubectl rollout restart``);
-      - watcher check_spec_files/watch_spec_files инвалидирует записи, уwhose
-        файла изменился отпечаток (mtime, size);
+      - watcher check_spec_files/watch_spec_files инвалидирует записи, у которых
+        файл-источник изменил отпечаток (mtime, size);
   * неуспешная загрузка НЕ кэшируется: пропавший или битый файл спеки
     переживает восстановление (файл появился → следующий вызов грузает его)
     без рестарта процесса.
@@ -223,7 +223,7 @@ class CacheEntry:
 class SpecCache:
     """Asyncio-safe in-memory кэш разобранных спеков (single-flight на ключ).
 
-    Ключ — строка-источник (путь к файлу или URL). Garantiи single-flight:
+    Ключ — строка-источник (путь к файлу или URL). Гарантируется single-flight:
     конкурентные промахи по одному ключу ждут первого загрузчика и получают
     его результат, а не запускают параллельный parse/fetch.
 
@@ -250,7 +250,7 @@ class SpecCache:
     def _lock_for(self, key: str) -> asyncio.Lock:
         loop = asyncio.get_running_loop()
         if self._loop is not None and self._loop is not loop:
-            # Другой event loop — старые локи belong to чужому loop'у.
+            # Другой event loop — старые локи привязаны к чужому loop'у.
             self._locks.clear()
         self._loop = loop
         return self._locks.setdefault(key, asyncio.Lock())
@@ -261,7 +261,7 @@ class SpecCache:
         """Спека для ключа из кэша или через loader (single-flight на ключ).
 
         Успешный результат кэшируется; исключение loader'а — нет (битая/пропавшая
-        спека переживает восстановление без инвалидации вручную).
+        спека переживает восстановление без ручной инвалидации).
         """
         entry = self._entries.get(key)
         if entry is not None:
