@@ -4,7 +4,7 @@ MCP-шлюз для интеграции внутренних микросерв
 
 ## Возможности
 
-- Инструменты создаются из OpenAPI-спек через `FastMCP.from_openapi`. Прямыми инструментами становятся эндпоинты с тегом `agent`; остальные доступны через `search_operations`, `describe_operation`, `invoke_operation`. Дополнительно есть `whoami`, `list_services` и курированные инструменты billing.
+- Инструменты создаются из OpenAPI-спек через `FastMCP.from_openapi`. Прямыми инструментами становятся эндпоинты с тегом `agent`; остальные доступны через `search_operations`, `describe_operation`, `invoke_operation`. Дополнительно есть `whoami`, `list_services`, курированные инструменты billing и внутренний `get_gateway_routing_map` — лёгкая таблица маршрутизации `{tool_name -> endpoint_path}` для mcp-gateway.
 - Входящая защита: OAuth 2.1 resource server, проверка Bearer JWT по JWKS IdP (`iss`, `aud`, `exp`, `nbf`).
 - Вызовы вниз: token exchange на каждый сервис, scopes по методу (GET/HEAD — чтение, остальные — запись), кэш обменных токенов.
 - Защита и устойчивость: rate limit, circuit breaker, retry, лимиты размеров запросов, ответов и спек, исключение внутренних и destructive-эндпоинтов, маскирование секретов в логах.
@@ -21,6 +21,7 @@ MCP-шлюз для интеграции внутренних микросерв
 | [`docs/auth.md`](docs/auth.md) | Авторизация, token exchange, требования к IdP |
 | [`docs/state-backends.md`](docs/state-backends.md) | Хранилища состояния, работа без Redis, включение Redis |
 | [`docs/runbook.md`](docs/runbook.md) | Проверка работы по уровням, эксплуатационные заметки, диагностика |
+| [`docs/gateway-routing-map.md`](docs/gateway-routing-map.md) | Компактный `search_operations` и внутренний `get_gateway_routing_map` для таблицы маршрутизации mcp-gateway |
 
 ## Требования
 
@@ -80,6 +81,36 @@ services:
 | 2 | Методы `DELETE`, `TRACE`, `OPTIONS` | Исключено |
 | 3 | Тег `agent` | Инструмент |
 | 4 | Остальное | Только через `invoke_operation` |
+
+## Meta-tools и таблица маршрутизации шлюза
+
+### Компактный search_operations
+
+`search_operations` работает по индексу эндпоинтов, построенному **в памяти при старте** (единый источник — загруженная спека; диск не читается), и возвращает компактные записи вместо кусков OpenAPI-спеки:
+
+```json
+[{"tool_name": "listUsers", "description": "Список пользователей", "required_params": []}]
+```
+
+* `tool_name` — имя MCP-инструмента (operationId с санитизацией, как в `fastmcp.from_openapi`);
+* `description` — summary/description, обрезанный до 200 символов;
+* `required_params` — обязательные path/query/header-параметры + required-поля тела запроса.
+
+Если совпадений нет — не пустой массив и не ошибка, а подсказка для LLM:
+
+```json
+[{"message": "Операции не найдены. Доступные категории: [agent, orders, users]. Уточните запрос."}]
+```
+
+### Внутренний get_gateway_routing_map (тег gateway-internal)
+
+Для построения таблицы маршрутизации `{tool_name -> endpoint_path}` mcp-gateway вызывает внутренний инструмент `get_gateway_routing_map` — минималистичный словарь без описаний и схем, по тому же индексу в памяти:
+
+```json
+{"listUsers": "/users", "getUser": "/users/{userId}", "searchOrders": "/orders/search"}
+```
+
+Инструмент помечен тегом **`gateway-internal`** (`meta_tools.GATEWAY_INTERNAL_TAG`): шлюз фильтрует его из списка для LLM-агента при `tools/list` либо вызывает напрямую по имени. Служебные пути и исключённые методы в таблицу не попадают (единый фильтр с route maps). Подробнее — [`docs/gateway-routing-map.md`](docs/gateway-routing-map.md).
 
 ## Upload endpoint
 
