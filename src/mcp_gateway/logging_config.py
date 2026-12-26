@@ -107,6 +107,9 @@ class RequestIDFilter(logging.Filter):
         return True
 
 
+_PER_REQUEST_SDK_LOGGERS = ("mcp.server.lowlevel.server", "mcp.server.streamable_http")
+
+
 def setup_logging(log_level: str, log_format: str) -> None:
     """Настраивает корневой логгер: stdout, JSON/text, фильтры request_id/маскирование.
 
@@ -152,6 +155,12 @@ def setup_logging(log_level: str, log_format: str) -> None:
         root.removeHandler(existing)
     root.addHandler(handler)
     root.setLevel(numeric_level)
+
+    # SDK пишет по две INFO-строки на каждый запрос (начало и закрытие stateless-
+    # транспорта) — основной объём логов под нагрузкой; видны только на DEBUG.
+    sdk_level = logging.NOTSET if numeric_level <= logging.DEBUG else logging.WARNING
+    for name in _PER_REQUEST_SDK_LOGGERS:
+        logging.getLogger(name).setLevel(sdk_level and max(sdk_level, numeric_level))
 
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
         uvicorn_logger = logging.getLogger(name)

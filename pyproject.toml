@@ -22,6 +22,9 @@ dependencies = [
     # logging, без тяжёлых фреймворков (logging_config.py).
     "python-json-logger>=2.0.0",
     "httpx>=0.27.0",
+    # httpcore импортирует его на каждой операции; отсутствующий модуль
+    # Python каждый раз заново ищет на диске.
+    "sniffio>=1.3",
     "pydantic-settings>=2.6.0",
     # Пакета redis здесь больше нет: gateway использует ровно 7 команд
     # (GET/SET EX/DEL/INCR/EXPIRE/TTL/PING) и ходит в Redis своим минимальным
