@@ -204,3 +204,16 @@ def test_malicious_request_id_is_replaced(capsys: pytest.CaptureFixture[str]) ->
 def test_setup_logging_rejects_unknown_format() -> None:
     with pytest.raises(ValueError, match="log_format"):
         setup_logging("INFO", "xml")
+
+
+@pytest.mark.parametrize(
+    ("level", "shown"),
+    [("DEBUG", logging.DEBUG), ("INFO", logging.WARNING), ("ERROR", logging.ERROR)],
+)
+def test_sdk_per_request_loggers_are_quiet_above_debug(level: str, shown: int) -> None:
+    """Две INFO-строки SDK на каждый запрос видны только на DEBUG."""
+    setup_logging(level, "text")
+
+    for name in ("mcp.server.lowlevel.server", "mcp.server.streamable_http"):
+        assert logging.getLogger(name).getEffectiveLevel() == shown
+    setup_logging("INFO", "text")
